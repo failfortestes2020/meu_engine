@@ -78,7 +78,7 @@ fn extract_style(attrs: &str) -> String {
     String::new()
 }
 fn is_name(c: u8) -> bool { c.is_ascii_alphanumeric() || c == b'-' || c == b':' }
-fn decode_entities(t: &str) -> String { t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&").replace("&nbsp;", " ") }
+fn decode_entities(t: &str) -> String { html_escape::decode_html_entities(t).into_owned().replace("\u{a0}", " ") }
 fn color(s: &str) -> Option<u32> {
     let v = s.trim().to_ascii_lowercase();
     match v.as_str() {
@@ -413,7 +413,7 @@ mod win {
     pub fn dpi_awareness() { unsafe { SetProcessDPIAware(); } }
     pub fn screen() -> (usize, usize) { unsafe { (GetSystemMetrics(0) as usize, GetSystemMetrics(1) as usize) } }
     pub fn maximize() {
-        let title: Vec<u16> = "TODIOX Engine 0.7\0".encode_utf16().collect();
+        let title: Vec<u16> = "TODIOX Engine 0.8\0".encode_utf16().collect();
         unsafe { let hwnd = FindWindowW(std::ptr::null(), title.as_ptr()); if !hwnd.is_null() { ShowWindow(hwnd, 3); } }
     }
 }
@@ -426,7 +426,7 @@ mod win {
 fn make_window(fullscreen: bool) -> Result<Window, minifb::Error> {
     let (sw, sh) = win::screen();
     let opts = WindowOptions { resize: !fullscreen, borderless: fullscreen, ..WindowOptions::default() };
-    let mut window = Window::new("TODIOX Engine 0.5", sw, sh, opts)?;
+    let mut window = Window::new("TODIOX Engine 0.8", sw, sh, opts)?;
     window.set_target_fps(30);
     // Create the minifb backing surface at full display resolution before maximizing.
     // Resizing a smaller native window with Win32 ShowWindow left the backing surface stale.
@@ -497,11 +497,48 @@ fn strip_active_content(html: &str) -> String {
     }
     result
 }
+const MAX_CSS_BYTES: usize = 512 * 1024;
+fn remote_styles(dom: &Node, base: &str) -> Vec<CssRule> {
+    fn walk(node: &Node, base: &str, out: &mut Vec<CssRule>, count: &mut usize) {
+        if let Node::Element { tag, attrs, children, .. } = node {
+            if tag == "style" {
+                let css: String = children.iter().filter_map(|child| match child { Node::Text(t) => Some(t.as_str()), _ => None }).collect();
+                if css.len() <= MAX_CSS_BYTES { out.extend(parse_css(&css)); }
+            }
+            if tag == "link" && *count < 3 {
+                let rel = attr_value(attrs, "rel").unwrap_or_default();
+                if rel.split_whitespace().any(|value| value.eq_ignore_ascii_case("stylesheet")) {
+                    if let Some(href) = attr_value(attrs, "href") {
+                        if let Some(url) = resolve_link(base, &href) {
+                            *count += 1;
+                            let response = ureq::AgentBuilder::new()
+                                .timeout_connect(std::time::Duration::from_secs(4))
+                                .timeout_read(std::time::Duration::from_secs(5))
+                                .redirects(3)
+                                .build().get(&url).call();
+                            if let Ok(response) = response {
+                                let mut bytes = Vec::new();
+                                if response.into_reader().take((MAX_CSS_BYTES + 1) as u64).read_to_end(&mut bytes).is_ok() && bytes.len() <= MAX_CSS_BYTES {
+                                    out.extend(parse_css(&String::from_utf8_lossy(&bytes)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for child in children { walk(child, base, out, count); }
+        }
+    }
+    let mut rules = Vec::new();
+    let mut count = 0;
+    walk(dom, base, &mut rules, &mut count);
+    rules
+}
 fn open_document(location: &str) -> Result<(Node, Vec<CssRule>), Box<dyn std::error::Error>> {
     let html = read_document(location)?;
     let cleaned = strip_active_content(&html);
     let dom = parse_html(&cleaned);
-    let rules = if location.starts_with("https://") || location.starts_with("http://") { Vec::new() }
+    let rules = if location.starts_with("https://") || location.starts_with("http://") { remote_styles(&dom, location) }
         else { load_styles(&dom, Path::new(location)) };
     Ok((dom, rules))
 }
