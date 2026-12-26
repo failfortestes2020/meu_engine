@@ -187,7 +187,7 @@ fn parse_css(source: &str) -> Vec<CssRule> {
             let body_end = if nesting == 0 { pos - 1 } else { pos };
             let body = css[body_start..body_end].trim();
             if header.starts_with("@media") || header.starts_with("@supports") || header.starts_with("@layer") {
-                scan(body, output, depth + 1);
+                if !header.contains("print") { scan(body, output, depth + 1); }
             } else if !header.starts_with('@') {
                 for selector in header.split(',') {
                     let selector = selector.trim();
@@ -209,6 +209,27 @@ fn parse_css(source: &str) -> Vec<CssRule> {
     let mut rules = Vec::new();
     scan(&cleaned, &mut rules, 0);
     rules
+}
+#[cfg(test)]
+mod css_parser_regression_tests {
+    use super::*;
+    #[test]
+    fn nested_media_rules_are_preserved() {
+        let rules = parse_css("@media screen { .search { width: 80%; } .logo { color: red; } }");
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].selector, ".search");
+        assert_eq!(css_value(&rules[0].declarations, "width"), Some("80%"));
+    }
+    #[test]
+    fn print_styles_are_not_applied_to_screen() {
+        assert!(parse_css("@media print { .page { display: none; } }").is_empty());
+    }
+    #[test]
+    fn comments_and_string_braces_do_not_split_rules() {
+        let rules = parse_css("/* ignored */ .a { content: \"}\"; color: red; } .b { width: 50%; }");
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[1].selector, ".b");
+    }
 }
 fn selector_specificity(selector: &str, tag: &str, id: &str, classes: &str) -> u8 {
     // Support simple compound selectors (div.foo#bar), not ancestor combinators.
