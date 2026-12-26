@@ -542,6 +542,30 @@ fn open_document(location: &str) -> Result<(Node, Vec<CssRule>), Box<dyn std::er
         else { load_styles(&dom, Path::new(location)) };
     Ok((dom, rules))
 }
+fn key_character(key: Key, shift: bool) -> Option<char> {
+    let ch = match key {
+        Key::A => 'a', Key::B => 'b', Key::C => 'c', Key::D => 'd', Key::E => 'e',
+        Key::F => 'f', Key::G => 'g', Key::H => 'h', Key::I => 'i', Key::J => 'j',
+        Key::K => 'k', Key::L => 'l', Key::M => 'm', Key::N => 'n', Key::O => 'o',
+        Key::P => 'p', Key::Q => 'q', Key::R => 'r', Key::S => 's', Key::T => 't',
+        Key::U => 'u', Key::V => 'v', Key::W => 'w', Key::X => 'x', Key::Y => 'y', Key::Z => 'z',
+        Key::Key0 => '0', Key::Key1 => '1', Key::Key2 => '2', Key::Key3 => '3', Key::Key4 => '4',
+        Key::Key5 => '5', Key::Key6 => '6', Key::Key7 => '7', Key::Key8 => '8', Key::Key9 => '9',
+        Key::Space => ' ', Key::Period => '.', Key::Slash => '/', Key::Minus => '-',
+        Key::Equal => '=', Key::Comma => ',', Key::Semicolon => ';', _ => return None,
+    };
+    Some(if shift { ch.to_ascii_uppercase() } else { ch })
+}
+fn destination_from_input(value: &str) -> String {
+    let value = value.trim();
+    if value.starts_with("https://") || value.starts_with("http://") { value.to_string() }
+    else if !value.contains(' ') && value.contains('.') { format!("https://{value}") }
+    else {
+        let mut url = Url::parse("https://www.google.com/search").expect("URL fixa");
+        url.query_pairs_mut().append_pair("q", value);
+        url.into()
+    }
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     win::dpi_awareness();
     let font_bytes = fs::read(r"C:\Windows\Fonts\segoeui.ttf")
@@ -556,6 +580,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut window = make_window(fullscreen)?;
     let mut scroll = 0_i32;
     let mut mouse_held = false;
+    let mut editing_address = false;
+    let mut address_input = String::new();
     let mut history = vec![current_location.clone()];
     let mut history_index = 0_usize;
     while window.is_open() && !window.is_key_down(Key::Escape) {
@@ -563,6 +589,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             fullscreen = !fullscreen;
             drop(window);
             window = make_window(fullscreen)?;
+        }
+        if window.is_key_pressed(Key::F6, KeyRepeat::No) {
+            editing_address = true;
+            address_input = current_location.clone();
+        }
+        if editing_address {
+            let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
+            for key in window.get_keys_pressed(KeyRepeat::Yes) {
+                if key == Key::Backspace { address_input.pop(); }
+                else if let Some(ch) = key_character(key, shift) {
+                    if address_input.len() < 2048 { address_input.push(ch); }
+                }
+            }
+            if window.is_key_pressed(Key::Enter, KeyRepeat::No) {
+                let next = destination_from_input(&address_input);
+                if let Ok((next_dom, next_rules)) = open_document(&next) {
+                    history.truncate(history_index + 1);
+                    history.push(next.clone());
+                    history_index += 1;
+                    current_location = next;
+                    current_path = PathBuf::from(&current_location);
+                    dom = next_dom;
+                    rules = next_rules;
+                    scroll = 0;
+                }
+                editing_address = false;
+            }
         }
         let (w, h) = window.get_size();
         if w == 0 || h == 0 { window.update(); continue; }
@@ -575,7 +628,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         renderer.rect(12, bar_y + 6, 48, 22, 0x334155);
         renderer.rect(66, bar_y + 6, 48, 22, 0x334155);
         renderer.rect(120, bar_y + 6, w as i32 - 132, 22, 0x263448);
-        let label = if current_location.starts_with("http") { current_location.clone() } else { format!("Local: {}", current_location) };
+        let label = if editing_address { format!("EDITAR (F6/Enter): {}_", address_input) } else if current_location.starts_with("http") { current_location.clone() } else { format!("Local: {}", current_location) };
         let mut tx = 18;
         renderer.glyph(&font, tx, scroll + 8, '<', 15.0, 0xe2e8f0);
         tx = 76;
@@ -609,6 +662,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if window.get_mouse_down(minifb::MouseButton::Left) && !mouse_held {
             if let Some((mx, my)) = window.get_mouse_pos(minifb::MouseMode::Discard) {
                 if my < 34.0 {
+                    if mx >= 120.0 { editing_address = true; address_input = current_location.clone(); }
                     let dest = if mx < 60.0 && history_index > 0 { Some(history_index - 1) }
                         else if mx >= 66.0 && mx < 114.0 && history_index + 1 < history.len() { Some(history_index + 1) }
                         else { None };
@@ -645,6 +699,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn search_url_encoding() {
+        assert_eq!(destination_from_input("rust linguagem"), "https://www.google.com/search?q=rust+linguagem");
+        assert_eq!(destination_from_input("example.com"), "https://example.com");
+    }
     #[test] fn remote_url_resolution() {
         assert_eq!(resolve_link("https://www.google.com/", "/search?q=rust").as_deref(), Some("https://www.google.com/search?q=rust"));
         assert!(resolve_link("https://www.google.com/", "javascript:alert(1)").is_none());
