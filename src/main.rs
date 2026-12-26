@@ -584,7 +584,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut address_input = String::new();
     let mut history = vec![current_location.clone()];
     let mut history_index = 0_usize;
-    while window.is_open() && !window.is_key_down(Key::Escape) {
+    while window.is_open() {
+        if window.is_key_pressed(Key::Escape, KeyRepeat::No) && !editing_address { break; }
         if window.is_key_pressed(Key::F11, KeyRepeat::No) {
             fullscreen = !fullscreen;
             drop(window);
@@ -593,6 +594,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if window.is_key_pressed(Key::F6, KeyRepeat::No) {
             editing_address = true;
             address_input = current_location.clone();
+        }
+        if editing_address && window.is_key_pressed(Key::Escape, KeyRepeat::No) {
+            editing_address = false;
         }
         if editing_address {
             let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
@@ -651,7 +655,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let bar_y = ((h as i32 - bar_h) as f32 * scroll as f32 / max_scroll as f32) as i32;
             renderer.rect(w as i32 - 6, scroll + bar_y, 4, bar_h, 0x475569);
         }
-        if window.is_key_pressed(Key::Backspace, KeyRepeat::No) && history_index > 0 {
+        if !editing_address && window.is_key_pressed(Key::Backspace, KeyRepeat::No) && history_index > 0 {
             let target = history_index - 1;
             if let Ok((next_dom, next_rules)) = open_document(&history[target]) {
                 history_index = target;
