@@ -427,7 +427,7 @@ fn make_window(fullscreen: bool) -> Result<Window, minifb::Error> {
     let (sw, sh) = win::screen();
     let opts = WindowOptions { resize: !fullscreen, borderless: fullscreen, ..WindowOptions::default() };
     let mut window = Window::new("TODIOX Engine 0.5", sw, sh, opts)?;
-    window.set_target_fps(60);
+    window.set_target_fps(30);
     // Create the minifb backing surface at full display resolution before maximizing.
     // Resizing a smaller native window with Win32 ShowWindow left the backing surface stale.
     if !fullscreen { win::maximize(); }
@@ -562,8 +562,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             renderer.rect(w as i32 - 6, scroll + bar_y, 4, bar_h, 0x475569);
         }
         if window.is_key_pressed(Key::Backspace, KeyRepeat::No) && history_index > 0 {
-            history_index -= 1;
-            if let Ok((next_dom, next_rules)) = open_document(&history[history_index]) {
+            let target = history_index - 1;
+            if let Ok((next_dom, next_rules)) = open_document(&history[target]) {
+                history_index = target;
                 current_location = history[history_index].clone(); current_path = PathBuf::from(&current_location);
                 dom = next_dom; rules = next_rules; scroll = 0;
             }
@@ -575,8 +576,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         else if mx >= 66.0 && mx < 114.0 && history_index + 1 < history.len() { Some(history_index + 1) }
                         else { None };
                     if let Some(index) = dest {
-                        history_index = index;
                         if let Ok((next_dom, next_rules)) = open_document(&history[index]) {
+                            history_index = index;
                             current_location = history[index].clone(); current_path = PathBuf::from(&current_location);
                             dom = next_dom; rules = next_rules; scroll = 0;
                         }
@@ -607,6 +608,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn remote_url_resolution() {
+        assert_eq!(resolve_link("https://www.google.com/", "/search?q=rust").as_deref(), Some("https://www.google.com/search?q=rust"));
+        assert!(resolve_link("https://www.google.com/", "javascript:alert(1)").is_none());
+    }
+    #[test] fn script_is_not_rendered() {
+        assert_eq!(strip_active_content("<p>A</p><script>ignored()</script><p>B</p>"), "<p>A</p><p>B</p>");
+    }
     #[test] fn nested_html() { let d = parse_html("<h1>Ola</h1><p>Mundo</p>"); assert!(format!("{d:?}").contains("Mundo")); }
     #[test] fn entities() { assert_eq!(decode_entities("A &amp; B"), "A & B"); }
     #[test] fn css_cascade() {
