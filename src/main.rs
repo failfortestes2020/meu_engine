@@ -1,4 +1,5 @@
-use std::{env, fs, path::{Path, PathBuf}};
+use std::{env, fs, io::Read, path::{Path, PathBuf}};
+use url::Url;
 use image::GenericImageView;
 use fontdue::{Font, FontSettings};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
@@ -412,7 +413,7 @@ mod win {
     pub fn dpi_awareness() { unsafe { SetProcessDPIAware(); } }
     pub fn screen() -> (usize, usize) { unsafe { (GetSystemMetrics(0) as usize, GetSystemMetrics(1) as usize) } }
     pub fn maximize() {
-        let title: Vec<u16> = "TODIOX Engine 0.5\0".encode_utf16().collect();
+        let title: Vec<u16> = "TODIOX Engine 0.7\0".encode_utf16().collect();
         unsafe { let hwnd = FindWindowW(std::ptr::null(), title.as_ptr()); if !hwnd.is_null() { ShowWindow(hwnd, 3); } }
     }
 }
@@ -447,22 +448,78 @@ fn ensure_demo_image(page: &Path) {
     }
     if let Err(err) = img.save(&file) { eprintln!("Nao foi possivel criar imagem de demonstracao: {err}"); }
 }
+const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
+fn read_document(location: &str) -> Result<String, Box<dyn std::error::Error>> {
+    if location.starts_with("https://") || location.starts_with("http://") {
+        let response = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(8))
+            .timeout_read(std::time::Duration::from_secs(12))
+            .redirects(5)
+            .build()
+            .get(location)
+            .set("User-Agent", "TODIOXEngine/0.7 (experimental Rust HTML renderer)")
+            .call()?;
+        let mut bytes = Vec::new();
+        response.into_reader().take((MAX_HTML_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_HTML_BYTES { return Err("HTML excede limite de 2 MiB".into()); }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    } else {
+        let meta = fs::metadata(location)?;
+        if meta.len() > MAX_HTML_BYTES as u64 { return Err("HTML local excede limite de 2 MiB".into()); }
+        Ok(fs::read_to_string(location)?)
+    }
+}
+fn resolve_link(current: &str, href: &str) -> Option<String> {
+    if href.starts_with('#') || href.starts_with("javascript:") || href.starts_with("data:") { return None; }
+    if let Ok(base) = Url::parse(current) {
+        let next = base.join(href).ok()?;
+        if matches!(next.scheme(), "http" | "https") { return Some(next.to_string()); }
+        return None;
+    }
+    if href.contains("://") {
+        let url = Url::parse(href).ok()?;
+        return matches!(url.scheme(), "http" | "https").then(|| url.to_string());
+    }
+    Some(Path::new(current).parent().unwrap_or(Path::new(".")).join(href).to_string_lossy().into_owned())
+}
+fn strip_active_content(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut result = String::with_capacity(html.len().min(MAX_HTML_BYTES));
+    let mut pos = 0;
+    while pos < html.len() {
+        let candidates = ["<script", "<noscript", "<template"];
+        let next = candidates.iter().filter_map(|tag| lower[pos..].find(tag).map(|at| (pos + at, *tag))).min_by_key(|(at, _)| *at);
+        let Some((start, tag)) = next else { result.push_str(&html[pos..]); break; };
+        result.push_str(&html[pos..start]);
+        let closing = format!("</{}>", &tag[1..]);
+        if let Some(end) = lower[start..].find(&closing) { pos = start + end + closing.len(); }
+        else { break; }
+    }
+    result
+}
+fn open_document(location: &str) -> Result<(Node, Vec<CssRule>), Box<dyn std::error::Error>> {
+    let html = read_document(location)?;
+    let cleaned = strip_active_content(&html);
+    let dom = parse_html(&cleaned);
+    let rules = if location.starts_with("https://") || location.starts_with("http://") { Vec::new() }
+        else { load_styles(&dom, Path::new(location)) };
+    Ok((dom, rules))
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     win::dpi_awareness();
     let font_bytes = fs::read(r"C:\Windows\Fonts\segoeui.ttf")
         .or_else(|_| fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))?;
     let font = Font::from_bytes(font_bytes, FontSettings::default())?;
     let input = env::args().nth(1).unwrap_or_else(|| "examples/welcome.html".into());
-    ensure_demo_image(Path::new(&input));
-    let html = fs::read_to_string(&input)?;
-    let mut current_path = PathBuf::from(&input);
-    let mut dom = parse_html(&html);
-    let mut rules = load_styles(&dom, &current_path);
+    if !input.starts_with("http://") && !input.starts_with("https://") { ensure_demo_image(Path::new(&input)); }
+    let mut current_location = input.clone();
+    let (mut dom, mut rules) = open_document(&current_location)?;
+    let mut current_path = PathBuf::from(&current_location);
     let mut fullscreen = false;
     let mut window = make_window(fullscreen)?;
     let mut scroll = 0_i32;
     let mut mouse_held = false;
-    let mut history = vec![current_path.clone()];
+    let mut history = vec![current_location.clone()];
     let mut history_index = 0_usize;
     while window.is_open() && !window.is_key_down(Key::Escape) {
         if window.is_key_pressed(Key::F11, KeyRepeat::No) {
@@ -481,7 +538,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         renderer.rect(12, bar_y + 6, 48, 22, 0x334155);
         renderer.rect(66, bar_y + 6, 48, 22, 0x334155);
         renderer.rect(120, bar_y + 6, w as i32 - 132, 22, 0x263448);
-        let label = format!("Local: {}", current_path.display());
+        let label = if current_location.starts_with("http") { current_location.clone() } else { format!("Local: {}", current_location) };
         let mut tx = 18;
         renderer.glyph(&font, tx, scroll + 8, '<', 15.0, 0xe2e8f0);
         tx = 76;
@@ -506,9 +563,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if window.is_key_pressed(Key::Backspace, KeyRepeat::No) && history_index > 0 {
             history_index -= 1;
-            current_path = history[history_index].clone();
-            if let Ok(html) = fs::read_to_string(&current_path) {
-                dom = parse_html(&html); rules = load_styles(&dom, &current_path); scroll = 0;
+            if let Ok((next_dom, next_rules)) = open_document(&history[history_index]) {
+                current_location = history[history_index].clone(); current_path = PathBuf::from(&current_location);
+                dom = next_dom; rules = next_rules; scroll = 0;
             }
         }
         if window.get_mouse_down(minifb::MouseButton::Left) && !mouse_held {
@@ -519,22 +576,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         else { None };
                     if let Some(index) = dest {
                         history_index = index;
-                        current_path = history[index].clone();
-                        if let Ok(html) = fs::read_to_string(&current_path) {
-                            dom = parse_html(&html); rules = load_styles(&dom, &current_path); scroll = 0;
+                        if let Ok((next_dom, next_rules)) = open_document(&history[index]) {
+                            current_location = history[index].clone(); current_path = PathBuf::from(&current_location);
+                            dom = next_dom; rules = next_rules; scroll = 0;
                         }
                     }
                 } else {
                 if let Some(link) = links.iter().rev().find(|link| (my as i32 + scroll) >= link.top && (my as i32 + scroll) <= link.bottom) {
-                    let next = current_path.parent().unwrap_or(Path::new(".")).join(&link.href);
-                    if next.is_file() {
-                        if let Ok(html) = fs::read_to_string(&next) {
+                    if let Some(next) = resolve_link(&current_location, &link.href) {
+                        if let Ok((next_dom, next_rules)) = open_document(&next) {
                             history.truncate(history_index + 1);
                             history.push(next.clone());
                             history_index += 1;
-                            current_path = next;
-                            dom = parse_html(&html);
-                            rules = load_styles(&dom, &current_path);
+                            current_location = next;
+                            current_path = PathBuf::from(&current_location);
+                            dom = next_dom;
+                            rules = next_rules;
                             scroll = 0;
                         }
                     }
