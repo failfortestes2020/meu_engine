@@ -90,6 +90,14 @@ fn color(s: &str) -> Option<u32> {
             let full = format!("{}{}{}{}{}{}", h[0], h[0], h[1], h[1], h[2], h[2]);
             u32::from_str_radix(&full, 16).ok()
         }
+        _ if v.starts_with("rgb(") || v.starts_with("rgba(") => {
+            let inner = v.split_once('(')?.1.split_once(')')?.0;
+            let mut parts = inner.split(',').map(|p| p.trim().parse::<u8>().ok());
+            let r = parts.next()?? as u32;
+            let g = parts.next()?? as u32;
+            let b = parts.next()?? as u32;
+            Some((r << 16) | (g << 8) | b)
+        }
         _ => None,
     }
 }
@@ -301,7 +309,13 @@ impl Renderer {
                     "a" => s.color = 0x60a5fa,
                     _ => (),
                 }
-                if let Some(v) = css_value(style, "color").and_then(color) { s.color = v; }
+                if let Some(v) = css_value(style, "color").and_then(color) {
+                    // Prevent nearly invisible text on the fixed dark viewport.
+                    let r = (v >> 16) & 255;
+                    let g = (v >> 8) & 255;
+                    let b = v & 255;
+                    s.color = if (r * 299 + g * 587 + b * 114) / 1000 < 105 { 0xcbd5e1 } else { v };
+                }
                 if let Some(v) = css_px(style, "font-size") { s.size = v.clamp(8, 80); }
                 if css_value(style, "font-weight") == Some("bold") { s.bold = true; }
                 if css_value(style, "display") == Some("none") { return; }
@@ -413,7 +427,7 @@ mod win {
     pub fn dpi_awareness() { unsafe { SetProcessDPIAware(); } }
     pub fn screen() -> (usize, usize) { unsafe { (GetSystemMetrics(0) as usize, GetSystemMetrics(1) as usize) } }
     pub fn maximize() {
-        let title: Vec<u16> = "TODIOX Engine 0.8\0".encode_utf16().collect();
+        let title: Vec<u16> = "TODIOX Engine 0.9\0".encode_utf16().collect();
         unsafe { let hwnd = FindWindowW(std::ptr::null(), title.as_ptr()); if !hwnd.is_null() { ShowWindow(hwnd, 3); } }
     }
 }
@@ -457,7 +471,7 @@ fn read_document(location: &str) -> Result<String, Box<dyn std::error::Error>> {
             .redirects(5)
             .build()
             .get(location)
-            .set("User-Agent", "TODIOXEngine/0.7 (experimental Rust HTML renderer)")
+            .set("User-Agent", "TODIOXEngine/0.9 (experimental Rust HTML renderer)")
             .call()?;
         let mut bytes = Vec::new();
         response.into_reader().take((MAX_HTML_BYTES + 1) as u64).read_to_end(&mut bytes)?;
@@ -704,6 +718,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn rgb_css_colors() {
+        assert_eq!(color("rgb(12, 34, 56)"), Some(0x0c2238));
+        assert_eq!(color("rgba(12, 34, 56, 0.5)"), Some(0x0c2238));
+    }
     #[test] fn search_url_encoding() {
         assert_eq!(destination_from_input("rust linguagem"), "https://www.google.com/search?q=rust+linguagem");
         assert_eq!(destination_from_input("example.com"), "https://example.com");
