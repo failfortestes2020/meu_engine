@@ -214,8 +214,10 @@ mod win {
 fn make_window(fullscreen: bool) -> Result<Window, minifb::Error> {
     let (sw, sh) = win::screen();
     let opts = WindowOptions { resize: !fullscreen, borderless: fullscreen, ..WindowOptions::default() };
-    let mut window = Window::new("TODIOX Engine 0.2", if fullscreen { sw } else { sw * 3 / 4 }, if fullscreen { sh } else { sh * 3 / 4 }, opts)?;
+    let mut window = Window::new("TODIOX Engine 0.2", sw, sh, opts)?;
     window.set_target_fps(60);
+    // Create the minifb backing surface at full display resolution before maximizing.
+    // Resizing a smaller native window with Win32 ShowWindow left the backing surface stale.
     if !fullscreen { win::maximize(); }
     Ok(window)
 }
