@@ -1,4 +1,4 @@
-use std::{env, fs, time::Duration};
+use std::{env, fs};
 use fontdue::{Font, FontSettings};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
 
@@ -125,7 +125,7 @@ impl Renderer {
                 if sx < 0 || sy < 0 || sx >= self.width as i32 || sy >= self.height as i32 { continue; }
                 let idx = sy as usize * self.width + sx as usize;
                 let bg = self.pixels[idx];
-                let blend = |shift| {
+                let blend = |shift: u32| {
                     let fg = (color >> shift) & 255;
                     let back = (bg >> shift) & 255;
                     (fg * alpha + back * (255 - alpha)) / 255
@@ -215,7 +215,7 @@ fn make_window(fullscreen: bool) -> Result<Window, minifb::Error> {
     let (sw, sh) = win::screen();
     let opts = WindowOptions { resize: !fullscreen, borderless: fullscreen, ..WindowOptions::default() };
     let mut window = Window::new("TODIOX Engine 0.2", if fullscreen { sw } else { sw * 3 / 4 }, if fullscreen { sh } else { sh * 3 / 4 }, opts)?;
-    window.limit_update_rate(Some(Duration::from_micros(16_600)));
+    window.set_target_fps(60);
     if !fullscreen { win::maximize(); }
     Ok(window)
 }
