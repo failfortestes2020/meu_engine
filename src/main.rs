@@ -319,7 +319,29 @@ impl Renderer {
                 let padding = css_px(style, "padding").unwrap_or(0).clamp(0, 100);
                 let margin_left = css_px(style, "margin-left").unwrap_or(0).clamp(0, 300);
                 if block { self.y += padding + border; self.x += padding + border; self.right -= padding + border; }
-                for child in children { self.paint(font, child, s, false, next_depth + usize::from(margin_left > 0), rules, links, href); }
+                if css_value(style, "display") == Some("flex") {
+                    let row_top = self.y;
+                    let row_left = self.x;
+                    let row_right = self.right;
+                    let count = children.iter().filter(|n| matches!(n, Node::Element { .. })).count().max(1) as i32;
+                    let cell_width = ((row_right - row_left) / count).max(1);
+                    let mut index = 0;
+                    let mut row_bottom = row_top;
+                    for child in children {
+                        if matches!(child, Node::Text(t) if t.trim().is_empty()) { continue; }
+                        self.y = row_top;
+                        self.x = row_left + index * cell_width;
+                        self.right = (self.x + cell_width).min(row_right);
+                        self.paint(font, child, s, false, next_depth, rules, links, href);
+                        row_bottom = row_bottom.max(self.y);
+                        index += 1;
+                    }
+                    self.y = row_bottom;
+                    self.x = row_left;
+                    self.right = row_right;
+                } else {
+                    for child in children { self.paint(font, child, s, false, next_depth + usize::from(margin_left > 0), rules, links, href); }
+                }
                 if block { self.y += padding + border; }
                 let explicit_height = css_px(style, "height").unwrap_or(0).max(0);
                 if explicit_height > 0 { self.y = self.y.max(box_y + explicit_height + 2 * padding + 2 * border); }
