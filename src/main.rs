@@ -284,6 +284,29 @@ impl Renderer {
             Node::Text(_) => (),
             Node::Element { tag, style, attrs, children } => {
                 if hidden || matches!(tag.as_str(), "head" | "script" | "style" | "title" | "meta") { return; }
+                if tag == "input" {
+                    let kind = attr_value(attrs, "type").unwrap_or_else(|| "text".into());
+                    if matches!(kind.as_str(), "hidden" | "checkbox" | "radio") { return; }
+                    let computed = compute_style(tag, attrs, style, rules);
+                    if css_value(&computed, "display") == Some("none") { return; }
+                    let w = css_px(&computed, "width").unwrap_or(360).clamp(60, (self.right - self.x).max(60));
+                    let h = css_px(&computed, "height").unwrap_or(38).clamp(22, 100);
+                    let y = self.y;
+                    self.rect(self.x, y, w, h, 0x334155);
+                    self.rect(self.x + 1, y + 1, w - 2, h - 2, 0x111827);
+                    let label = attr_value(attrs, "placeholder")
+                        .or_else(|| attr_value(attrs, "aria-label"))
+                        .or_else(|| attr_value(attrs, "value"))
+                        .unwrap_or_else(|| "Campo de texto (sem interacao)".into());
+                    let clipped: String = label.chars().take((w / 9).max(1) as usize).collect();
+                    let mut x = self.x + 10;
+                    for ch in clipped.chars() {
+                        x += self.glyph(font, x, y + 10, ch, 14.0, 0x94a3b8);
+                    }
+                    self.y += h + 8;
+                    self.bottom = self.bottom.max(self.y);
+                    return;
+                }
                 if tag == "img" {
                     if let Some(src) = attr_value(attrs, "src") {
                         let computed = compute_style(tag, attrs, style, rules);
@@ -440,7 +463,7 @@ mod win {
 fn make_window(fullscreen: bool) -> Result<Window, minifb::Error> {
     let (sw, sh) = win::screen();
     let opts = WindowOptions { resize: !fullscreen, borderless: fullscreen, ..WindowOptions::default() };
-    let mut window = Window::new("TODIOX Engine 0.8", sw, sh, opts)?;
+    let mut window = Window::new("TODIOX Engine 0.9", sw, sh, opts)?;
     window.set_target_fps(30);
     // Create the minifb backing surface at full display resolution before maximizing.
     // Resizing a smaller native window with Win32 ShowWindow left the backing surface stale.
