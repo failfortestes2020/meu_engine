@@ -313,11 +313,13 @@ impl Renderer {
                     self.rect(self.x + 1, y + 1, w - 2, h - 2, 0x111827);
                     inputs.push(HitInput { top: y, bottom: y + h, name: attr_value(attrs, "name").unwrap_or_default() });
                     let label = if !search_text.is_empty() && attr_value(attrs, "name").as_deref() == Some("q") {
-                        Some(search_text.to_string())
-                    } else { attr_value(attrs, "placeholder") }
-                        .or_else(|| attr_value(attrs, "aria-label"))
-                        .or_else(|| attr_value(attrs, "value"))
-                        .unwrap_or_else(|| "Pesquisar".into());
+                        search_text.to_string()
+                    } else {
+                        attr_value(attrs, "placeholder")
+                            .or_else(|| attr_value(attrs, "aria-label"))
+                            .or_else(|| attr_value(attrs, "value"))
+                            .unwrap_or_else(|| "Pesquisar".into())
+                    };
                     let clipped: String = label.chars().take((w / 9).max(1) as usize).collect();
                     let mut x = self.x + 10;
                     for ch in clipped.chars() {
@@ -682,7 +684,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 editing_address = false;
             }
         }
-        if editing_search {
+        if editing_search && !editing_address {
             let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
             for key in window.get_keys_pressed(KeyRepeat::Yes) {
                 if key == Key::Backspace { search_text.pop(); }
