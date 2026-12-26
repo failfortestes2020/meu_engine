@@ -37,3 +37,9 @@ O Google pode exibir apenas texto ou elementos parciais: **nao ha JavaScript, fo
 A renderizacao atual recria o framebuffer a cada quadro e ainda pode decodificar imagens repetidamente; isso precisa de cache, layout persistente e renderizacao apenas de areas alteradas. Nao ha garantia de baixo uso de RAM sem benchmarks no Windows. CSS remoto complexo, formularios de pesquisa, cookies, codificacao de texto, acessibilidade, DOM dinamico e JavaScript estao pendentes. Nao use a engine para autenticar em contas nem inserir dados sensiveis.
 
 Para uma pagina de verdade, apenas receber HTML por HTTPS **nao equivale** a renderiza-la corretamente. A compatibilidade sera incremental.
+
+## Barra de enderecos e pesquisa (experimental)
+
+Pressione **F6** ou clique na barra superior para editar. Digite uma URL ou termos de busca e pressione **Enter**. Texto com espacos vira uma pesquisa do Google. A navegacao e limitada ao HTML recebido; nao ha formularios HTML nem JavaScript. A entrada de teclado atual e basica (ASCII) e ainda nao possui suporte a IME ou colagem. **Esc** cancela a edicao.
+
+O consumo de RAM ainda nao foi medido nem otimizado sistematicamente. O framebuffer usa 4 bytes por pixel e a renderizacao atual e feita a cada iteracao; proximos passos: cache de fontes e imagens, renderizacao sob demanda, CSS seguro e parser HTML mais robusto.
