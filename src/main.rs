@@ -108,6 +108,14 @@ fn css_value<'a>(style: &'a str, name: &str) -> Option<&'a str> {
 fn css_px(style: &str, name: &str) -> Option<i32> {
     css_value(style, name).and_then(|v| v.trim_end_matches("px").parse::<f32>().ok()).map(|v| v as i32)
 }
+fn css_dimension(style: &str, name: &str, available: i32) -> Option<i32> {
+    let value = css_value(style, name)?;
+    if let Some(pct) = value.strip_suffix('%') {
+        let pct = pct.trim().parse::<f32>().ok()?;
+        return Some((available as f32 * pct / 100.0).round() as i32);
+    }
+    css_px(style, name)
+}
 #[derive(Debug, Clone)]
 struct CssRule { selector: String, declarations: String }
 struct HitLink { top: i32, bottom: i32, href: String }
@@ -329,7 +337,7 @@ impl Renderer {
                     if matches!(kind.as_str(), "hidden" | "checkbox" | "radio") { return; }
                     let computed = compute_style(tag, attrs, style, rules);
                     if css_value(&computed, "display") == Some("none") { return; }
-                    let w = css_px(&computed, "width").unwrap_or(360).clamp(60, (self.right - self.x).max(60));
+                    let w = css_dimension(&computed, "width", self.right - self.x).unwrap_or(360).clamp(60, (self.right - self.x).max(60));
                     let h = css_px(&computed, "height").unwrap_or(38).clamp(22, 100);
                     let y = self.y;
                     self.rect(self.x, y, w, h, 0x334155);
@@ -364,8 +372,8 @@ impl Renderer {
                 if tag == "img" {
                     if let Some(src) = attr_value(attrs, "src") {
                         let computed = compute_style(tag, attrs, style, rules);
-                        let width = css_px(&computed, "width").or_else(|| attr_value(attrs, "width").and_then(|v| v.parse().ok()));
-                        let height = css_px(&computed, "height").or_else(|| attr_value(attrs, "height").and_then(|v| v.parse().ok()));
+                        let width = css_dimension(&computed, "width", self.right - self.x).or_else(|| attr_value(attrs, "width").and_then(|v| v.parse().ok()));
+                        let height = css_dimension(&computed, "height", self.height as i32).or_else(|| attr_value(attrs, "height").and_then(|v| v.parse().ok()));
                         self.image(&src, width, height);
                     }
                     return;
@@ -407,7 +415,7 @@ impl Renderer {
                 let border = css_px(style, "border-width").unwrap_or_else(|| if css_value(style, "border").is_some() { 1 } else { 0 }).clamp(0, 20);
                 let border_color = css_value(style, "border-color").and_then(color).unwrap_or(0x475569);
                 let margin_right = css_px(style, "margin-right").unwrap_or(0).clamp(0, 300);
-                let width = css_px(style, "width").map(|v| v.clamp(1, old_right - old_x)).unwrap_or(old_right - old_x - margin_right);
+                let width = css_dimension(style, "width", old_right - old_x).map(|v| v.clamp(1, old_right - old_x)).unwrap_or(old_right - old_x - margin_right);
                 let mut box_x = old_x + css_px(style, "margin-left").unwrap_or(0).clamp(0, 300);
                 if css_value(style, "margin-left") == Some("auto") && css_value(style, "margin-right") == Some("auto") {
                     box_x = old_x + (old_right - old_x - width).max(0) / 2;
@@ -437,7 +445,7 @@ impl Renderer {
                     let mut widths: Vec<i32> = items.iter().map(|child| {
                         if let Node::Element { tag, attrs, style: inline, .. } = child {
                             let computed = compute_style(tag, attrs, inline, rules);
-                            css_px(&computed, "width").unwrap_or(0).max(0)
+                            css_dimension(&computed, "width", available).unwrap_or(0).max(0)
                         } else { 0 }
                     }).collect();
                     let specified: i32 = widths.iter().sum();
@@ -479,7 +487,7 @@ impl Renderer {
                     for child in children { self.paint(font, child, s, false, next_depth + usize::from(margin_left > 0), rules, links, href, inputs, search_text); }
                 }
                 if block { self.y += padding + border; }
-                let explicit_height = css_px(style, "height").unwrap_or(0).max(0);
+                let explicit_height = css_dimension(style, "height", self.height as i32).unwrap_or(0).max(0);
                 if explicit_height > 0 { self.y = self.y.max(box_y + explicit_height + 2 * padding + 2 * border); }
                 let box_h = self.y - box_y;
                 if block && border > 0 {
@@ -964,6 +972,10 @@ mod tests {
         assert_eq!(css_value(&computed, "color"), Some("#123456"));
         let inline = compute_style("p", "class='note' id='hero'", "color: green", &rules);
         assert_eq!(css_value(&inline, "color"), Some("green"));
+    }
+    #[test] fn percentage_dimensions() {
+        assert_eq!(css_dimension("width: 50%", "width", 800), Some(400));
+        assert_eq!(css_dimension("width: 120px", "width", 800), Some(120));
     }
     #[test] fn dimensions() {
         assert_eq!(css_px("width: 240px; height: 80px", "width"), Some(240));
