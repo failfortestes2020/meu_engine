@@ -208,7 +208,7 @@ impl Renderer {
         let Ok(img) = image::open(path) else { self.y += 28; return; };
         let (iw, ih) = img.dimensions();
         if iw == 0 || ih == 0 { return; }
-        let max_width = (self.width as i32 - 80).max(1);
+        let max_width = (self.right - self.x).max(1);
         let dw = requested_w.unwrap_or(iw as i32).clamp(1, max_width);
         let dh = requested_h.unwrap_or(((dw as f32 * ih as f32) / iw as f32) as i32).clamp(1, 1500);
         let resized = img.resize_exact(dw as u32, dh as u32, image::imageops::FilterType::Triangle).to_rgb8();
@@ -217,7 +217,7 @@ impl Renderer {
             let sy = top + py;
             if sy < 0 || sy >= self.height as i32 { continue; }
             for px in 0..dw {
-                let sx = 40 + px;
+                let sx = self.x + px;
                 if sx < 0 || sx >= self.width as i32 { continue; }
                 let p = resized.get_pixel(px as u32, py as u32);
                 self.pixels[sy as usize * self.width + sx as usize] = ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32;
@@ -276,7 +276,7 @@ impl Renderer {
             Node::Element { tag, style, attrs, children } => {
                 if hidden || matches!(tag.as_str(), "head" | "script" | "style" | "title" | "meta") { return; }
                 if tag == "img" {
-                    if let Some(src) = attr_value(attrs, "src") { self.image(&src, attr_value(attrs, "width").and_then(|v| v.parse().ok()), attr_value(attrs, "height").and_then(|v| v.parse().ok())); }
+                    if let Some(src) = attr_value(attrs, "src") {\n                        let computed = compute_style(tag, attrs, style, rules);\n                        let width = css_px(&computed, "width").or_else(|| attr_value(attrs, "width").and_then(|v| v.parse().ok()));\n                        let height = css_px(&computed, "height").or_else(|| attr_value(attrs, "height").and_then(|v| v.parse().ok()));\n                        self.image(&src, width, height);\n                    }
                     return;
                 }
                 if tag == "br" { self.y += 20; return; }
@@ -320,23 +320,53 @@ impl Renderer {
                 let margin_left = css_px(style, "margin-left").unwrap_or(0).clamp(0, 300);
                 if block { self.y += padding + border; self.x += padding + border; self.right -= padding + border; }
                 if css_value(style, "display") == Some("flex") {
+                    // Experimental single-line flex: intrinsic widths, gap and main-axis alignment.
                     let row_top = self.y;
                     let row_left = self.x;
                     let row_right = self.right;
-                    let count = children.iter().filter(|n| matches!(n, Node::Element { .. })).count().max(1) as i32;
-                    let mut index = 0;
+                    let items: Vec<&Node> = children.iter().filter(|n| !matches!(n, Node::Text(t) if t.trim().is_empty())).collect();
+                    let count = items.len();
+                    let gap = css_px(style, "gap").unwrap_or(12).clamp(0, 200);
+                    let available = (row_right - row_left).max(1);
+                    let gaps = gap * (count.saturating_sub(1) as i32);
+                    let remaining = (available - gaps).max(count as i32);
+                    let mut widths: Vec<i32> = items.iter().map(|child| {
+                        if let Node::Element { tag, attrs, style: inline, .. } = child {
+                            let computed = compute_style(tag, attrs, inline, rules);
+                            css_px(&computed, "width").unwrap_or(0).max(0)
+                        } else { 0 }
+                    }).collect();
+                    let specified: i32 = widths.iter().sum();
+                    let auto_count = widths.iter().filter(|&&w| w == 0).count() as i32;
+                    let auto_width = if auto_count > 0 { ((remaining - specified).max(auto_count) / auto_count).max(1) } else { 0 };
+                    for width in &mut widths { if *width == 0 { *width = auto_width; } }
+                    let total_width: i32 = widths.iter().sum::<i32>() + gaps;
+                    let free = (available - total_width).max(0);
+                    let justify = css_value(style, "justify-content").unwrap_or("flex-start");
+                    let extra_gap = if count > 1 {
+                        match justify {
+                            "space-between" => free / (count as i32 - 1),
+                            "space-around" => free / count as i32,
+                            "space-evenly" => free / (count as i32 + 1),
+                            _ => 0,
+                        }
+                    } else { 0 };
+                    let offset = match justify {
+                        "center" => free / 2,
+                        "flex-end" | "end" => free,
+                        "space-around" => extra_gap / 2,
+                        "space-evenly" => extra_gap,
+                        _ => 0,
+                    };
+                    let mut cursor = row_left + offset;
                     let mut row_bottom = row_top;
-                    for child in children {
-                        if matches!(child, Node::Text(t) if t.trim().is_empty()) { continue; }
+                    for (child, width) in items.into_iter().zip(widths) {
                         self.y = row_top;
-                        let gap = css_px(style, "gap").unwrap_or(12).max(0);
-                        let usable = (row_right - row_left - gap * (count - 1)).max(count);
-                        let column = (usable / count).max(1);
-                        self.x = row_left + index * (column + gap);
-                        self.right = (self.x + column).min(row_right);
+                        self.x = cursor;
+                        self.right = (cursor + width).min(row_right).max(cursor + 1);
                         self.paint(font, child, s, false, next_depth, rules, links, href);
                         row_bottom = row_bottom.max(self.y);
-                        index += 1;
+                        cursor += width + gap + extra_gap;
                     }
                     self.y = row_bottom;
                     self.x = row_left;
@@ -517,5 +547,16 @@ mod tests {
     use super::*;
     #[test] fn nested_html() { let d = parse_html("<h1>Ola</h1><p>Mundo</p>"); assert!(format!("{d:?}").contains("Mundo")); }
     #[test] fn entities() { assert_eq!(decode_entities("A &amp; B"), "A & B"); }
+    #[test] fn css_cascade() {
+        let rules = parse_css("p { color: red; } .note { color: blue; } #hero { color: #123456; }");
+        let computed = compute_style("p", "class='note' id='hero'", "", &rules);
+        assert_eq!(css_value(&computed, "color"), Some("#123456"));
+        let inline = compute_style("p", "class='note' id='hero'", "color: green", &rules);
+        assert_eq!(css_value(&inline, "color"), Some("green"));
+    }
+    #[test] fn dimensions() {
+        assert_eq!(css_px("width: 240px; height: 80px", "width"), Some(240));
+        assert_eq!(css_px("width: 240px; height: 80px", "height"), Some(80));
+    }
     #[test] fn styles() { assert_eq!(extract_style("class='x' style=\"color: red\""), "color: red"); }
 }
