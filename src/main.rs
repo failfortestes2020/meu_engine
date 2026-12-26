@@ -148,24 +148,67 @@ fn attr_value(attrs: &str, key: &str) -> Option<String> {
     None
 }
 fn parse_css(source: &str) -> Vec<CssRule> {
-    let mut result = Vec::new();
+    // Scan balanced blocks instead of splitting at every '}'. This preserves
+    // rules inside @media/@supports and ignores braces in strings/comments.
+    fn scan(css: &str, output: &mut Vec<CssRule>, depth: usize) {
+        if depth > 12 { return; }
+        let bytes = css.as_bytes();
+        let mut pos = 0;
+        while pos < bytes.len() {
+            while pos < bytes.len() && (bytes[pos].is_ascii_whitespace() || bytes[pos] == b';') { pos += 1; }
+            if pos >= bytes.len() { break; }
+            let begin = pos;
+            let mut quote = 0_u8;
+            let mut parens = 0_i32;
+            while pos < bytes.len() {
+                let ch = bytes[pos];
+                if quote != 0 { if ch == quote && (pos == 0 || bytes[pos - 1] != b'\\') { quote = 0; } }
+                else if ch == b'"' || ch == b'\'' { quote = ch; }
+                else if ch == b'(' { parens += 1; }
+                else if ch == b')' { parens = (parens - 1).max(0); }
+                else if parens == 0 && (ch == b'{' || ch == b';') { break; }
+                pos += 1;
+            }
+            if pos >= bytes.len() { break; }
+            if bytes[pos] == b';' { pos += 1; continue; }
+            let header = css[begin..pos].trim();
+            pos += 1;
+            let body_start = pos;
+            let mut nesting = 1_i32;
+            quote = 0;
+            while pos < bytes.len() && nesting > 0 {
+                let ch = bytes[pos];
+                if quote != 0 { if ch == quote && (pos == 0 || bytes[pos - 1] != b'\\') { quote = 0; } }
+                else if ch == b'"' || ch == b'\'' { quote = ch; }
+                else if ch == b'{' { nesting += 1; }
+                else if ch == b'}' { nesting -= 1; }
+                pos += 1;
+            }
+            let body_end = if nesting == 0 { pos - 1 } else { pos };
+            let body = css[body_start..body_end].trim();
+            if header.starts_with("@media") || header.starts_with("@supports") || header.starts_with("@layer") {
+                scan(body, output, depth + 1);
+            } else if !header.starts_with('@') {
+                for selector in header.split(',') {
+                    let selector = selector.trim();
+                    if !selector.is_empty() {
+                        output.push(CssRule { selector: selector.to_string(), declarations: body.to_string() });
+                    }
+                }
+            }
+        }
+    }
     let mut cleaned = String::new();
     let mut rest = source;
     while let Some(start) = rest.find("/*") {
         cleaned.push_str(&rest[..start]);
-        if let Some(end) = rest[start + 2..].find("*/") { rest = &rest[start + 2 + end + 2..]; }
+        if let Some(end) = rest[start + 2..].find("*/") { rest = &rest[start + 4 + end..]; }
         else { rest = ""; break; }
     }
     cleaned.push_str(rest);
-    for chunk in cleaned.split('}') {
-        if let Some((selectors, body)) = chunk.split_once('{') {
-            for selector in selectors.split(',') {
-                let selector = selector.trim();
-                if !selector.is_empty() { result.push(CssRule { selector: selector.to_string(), declarations: body.trim().to_string() }); }
-            }
-        }
-    }
-    result
+    let mut rules = Vec::new();
+    scan(&cleaned, &mut rules, 0);
+    rules
 }
 fn selector_specificity(selector: &str, tag: &str, id: &str, classes: &str) -> u8 {
     // Support simple compound selectors (div.foo#bar), not ancestor combinators.
