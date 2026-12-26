@@ -1,4 +1,5 @@
 use std::{env, fs, path::{Path, PathBuf}};
+use image::GenericImageView;
 use fontdue::{Font, FontSettings};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
 
@@ -189,10 +190,10 @@ fn load_styles(dom: &Node, path: &Path) -> Vec<CssRule> {
 }
 #[derive(Clone, Copy)]
 struct TextStyle { size: i32, color: u32, bold: bool }
-struct Renderer { width: usize, height: usize, pixels: Vec<u32>, y: i32, scroll: i32, bottom: i32 }
+struct Renderer { width: usize, height: usize, pixels: Vec<u32>, y: i32, scroll: i32, bottom: i32, page: PathBuf }
 impl Renderer {
-    fn new(width: usize, height: usize, scroll: i32) -> Self {
-        Self { width, height, pixels: vec![0x0b1120; width * height], y: 35, scroll, bottom: 0 }
+    fn new(width: usize, height: usize, scroll: i32, page: &Path) -> Self {
+        Self { width, height, pixels: vec![0x0b1120; width * height], y: 35, scroll, bottom: 0, page: page.to_path_buf() }
     }
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
         let x0 = x.max(0) as usize;
@@ -200,6 +201,30 @@ impl Renderer {
         let x1 = (x + w).max(0).min(self.width as i32) as usize;
         let y1 = (y + h - self.scroll).max(0).min(self.height as i32) as usize;
         for py in y0..y1 { for px in x0..x1 { self.pixels[py * self.width + px] = c; } }
+    }
+    fn image(&mut self, src: &str, requested_w: Option<i32>, requested_h: Option<i32>) {
+        if src.contains("://") { return; }
+        let path = self.page.parent().unwrap_or(Path::new(".")).join(src);
+        let Ok(img) = image::open(path) else { self.y += 28; return; };
+        let (iw, ih) = img.dimensions();
+        if iw == 0 || ih == 0 { return; }
+        let max_width = (self.width as i32 - 80).max(1);
+        let dw = requested_w.unwrap_or(iw as i32).clamp(1, max_width);
+        let dh = requested_h.unwrap_or(((dw as f32 * ih as f32) / iw as f32) as i32).clamp(1, 1500);
+        let resized = img.resize_exact(dw as u32, dh as u32, image::imageops::FilterType::Triangle).to_rgb8();
+        let top = self.y - self.scroll;
+        for py in 0..dh {
+            let sy = top + py;
+            if sy < 0 || sy >= self.height as i32 { continue; }
+            for px in 0..dw {
+                let sx = 40 + px;
+                if sx < 0 || sx >= self.width as i32 { continue; }
+                let p = resized.get_pixel(px as u32, py as u32);
+                self.pixels[sy as usize * self.width + sx as usize] = ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32;
+            }
+        }
+        self.y += dh + 12;
+        self.bottom = self.bottom.max(self.y);
     }
     fn glyph(&mut self, font: &Font, x: i32, y: i32, ch: char, size: f32, color: u32) -> i32 {
         let (m, bitmap) = font.rasterize(ch, size);
@@ -250,6 +275,10 @@ impl Renderer {
             Node::Text(_) => (),
             Node::Element { tag, style, attrs, children } => {
                 if hidden || matches!(tag.as_str(), "head" | "script" | "style" | "title" | "meta") { return; }
+                if tag == "img" {
+                    if let Some(src) = attr_value(attrs, "src") { self.image(&src, attr_value(attrs, "width").and_then(|v| v.parse().ok()), attr_value(attrs, "height").and_then(|v| v.parse().ok())); }
+                    return;
+                }
                 if tag == "br" { self.y += 20; return; }
                 if tag == "hr" { self.rect(40, self.y + 8, self.width as i32 - 80, 1, 0x334155); self.y += 25; return; }
                 let computed = compute_style(tag, attrs, style, rules);
@@ -302,7 +331,7 @@ mod win {
     pub fn dpi_awareness() { unsafe { SetProcessDPIAware(); } }
     pub fn screen() -> (usize, usize) { unsafe { (GetSystemMetrics(0) as usize, GetSystemMetrics(1) as usize) } }
     pub fn maximize() {
-        let title: Vec<u16> = "TODIOX Engine 0.2\0".encode_utf16().collect();
+        let title: Vec<u16> = "TODIOX Engine 0.4\0".encode_utf16().collect();
         unsafe { let hwnd = FindWindowW(std::ptr::null(), title.as_ptr()); if !hwnd.is_null() { ShowWindow(hwnd, 3); } }
     }
 }
@@ -336,6 +365,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut window = make_window(fullscreen)?;
     let mut scroll = 0_i32;
     let mut mouse_held = false;
+    let mut history = vec![current_path.clone()];
+    let mut history_index = 0_usize;
     while window.is_open() && !window.is_key_down(Key::Escape) {
         if window.is_key_pressed(Key::F11, KeyRepeat::No) {
             fullscreen = !fullscreen;
@@ -344,9 +375,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let (w, h) = window.get_size();
         if w == 0 || h == 0 { window.update(); continue; }
-        let mut renderer = Renderer::new(w, h, scroll);
+        let mut renderer = Renderer::new(w, h, scroll, &current_path);
         let mut links = Vec::new();
         renderer.paint(&font, &dom, TextStyle { size: 16, color: 0xcbd5e1, bold: false }, false, 0, &rules, &mut links, None);
+        // Fixed navigation strip, painted in viewport coordinates.
+        let bar_y = scroll;
+        renderer.rect(0, bar_y, w as i32, 34, 0x172033);
+        renderer.rect(12, bar_y + 6, 48, 22, 0x334155);
+        renderer.rect(66, bar_y + 6, 48, 22, 0x334155);
+        renderer.rect(120, bar_y + 6, w as i32 - 132, 22, 0x263448);
+        // The document still uses a simple flow layout; navigation is a fixed overlay.
         let max_scroll = (renderer.bottom + 60 - h as i32).max(0);
         let wheel = window.get_scroll_wheel().map(|(_, y)| y).unwrap_or(0.0);
         if wheel != 0.0 { scroll -= (wheel * 65.0) as i32; }
@@ -360,18 +398,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let bar_y = ((h as i32 - bar_h) as f32 * scroll as f32 / max_scroll as f32) as i32;
             renderer.rect(w as i32 - 6, scroll + bar_y, 4, bar_h, 0x475569);
         }
+        if window.is_key_pressed(Key::Backspace, KeyRepeat::No) && history_index > 0 {
+            history_index -= 1;
+            current_path = history[history_index].clone();
+            if let Ok(html) = fs::read_to_string(&current_path) {
+                dom = parse_html(&html); rules = load_styles(&dom, &current_path); scroll = 0;
+            }
+        }
         if window.get_mouse_down(minifb::MouseButton::Left) && !mouse_held {
-            if let Some((_, my)) = window.get_mouse_pos(minifb::MouseMode::Discard) {
+            if let Some((mx, my)) = window.get_mouse_pos(minifb::MouseMode::Discard) {
+                if my < 34.0 {
+                    let dest = if mx < 60.0 && history_index > 0 { Some(history_index - 1) }
+                        else if mx >= 66.0 && mx < 114.0 && history_index + 1 < history.len() { Some(history_index + 1) }
+                        else { None };
+                    if let Some(index) = dest {
+                        history_index = index;
+                        current_path = history[index].clone();
+                        if let Ok(html) = fs::read_to_string(&current_path) {
+                            dom = parse_html(&html); rules = load_styles(&dom, &current_path); scroll = 0;
+                        }
+                    }
+                } else {
                 if let Some(link) = links.iter().rev().find(|link| (my as i32 + scroll) >= link.top && (my as i32 + scroll) <= link.bottom) {
                     let next = current_path.parent().unwrap_or(Path::new(".")).join(&link.href);
                     if next.is_file() {
                         if let Ok(html) = fs::read_to_string(&next) {
+                            history.truncate(history_index + 1);
+                            history.push(next.clone());
+                            history_index += 1;
                             current_path = next;
                             dom = parse_html(&html);
                             rules = load_styles(&dom, &current_path);
                             scroll = 0;
                         }
                     }
+                }
                 }
             }
         }
