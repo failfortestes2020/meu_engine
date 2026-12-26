@@ -1,5 +1,5 @@
 use std::{env, fs, time::Duration};
-use font8x8::{BASIC_FONTS, UnicodeFonts};
+use fontdue::{Font, FontSettings};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
 
 #[derive(Debug, Clone)]
@@ -112,40 +112,52 @@ impl Renderer {
         let y1 = (y + h - self.scroll).max(0).min(self.height as i32) as usize;
         for py in y0..y1 { for px in x0..x1 { self.pixels[py * self.width + px] = c; } }
     }
-    fn glyph(&mut self, x: i32, y: i32, ch: char, scale: i32, c: u32, bold: bool) {
-        let glyph = BASIC_FONTS.get(ch).or_else(|| BASIC_FONTS.get('?'));
-        if let Some(bitmap) = glyph {
-            for (gy, bits) in bitmap.iter().enumerate() {
-                for gx in 0..8 {
-                    if (bits >> gx) & 1 == 1 {
-                        self.rect(x + gx * scale, y + gy as i32 * scale, scale + i32::from(bold), scale, c);
-                    }
-                }
+    fn glyph(&mut self, font: &Font, x: i32, y: i32, ch: char, size: f32, color: u32) -> i32 {
+        let (m, bitmap) = font.rasterize(ch, size);
+        let left = x + m.xmin;
+        let top = y + (size * 0.85) as i32 - m.ymin - m.height as i32;
+        for py in 0..m.height {
+            for px in 0..m.width {
+                let alpha = bitmap[py * m.width + px] as u32;
+                if alpha == 0 { continue; }
+                let sx = left + px as i32;
+                let sy = top + py as i32 - self.scroll;
+                if sx < 0 || sy < 0 || sx >= self.width as i32 || sy >= self.height as i32 { continue; }
+                let idx = sy as usize * self.width + sx as usize;
+                let bg = self.pixels[idx];
+                let blend = |shift| {
+                    let fg = (color >> shift) & 255;
+                    let back = (bg >> shift) & 255;
+                    (fg * alpha + back * (255 - alpha)) / 255
+                };
+                self.pixels[idx] = (blend(16) << 16) | (blend(8) << 8) | blend(0);
             }
         }
+        m.advance_width.ceil() as i32
     }
-    fn text(&mut self, text: &str, x: i32, style: TextStyle) {
-        let scale = (style.size / 8).max(1);
-        let advance = scale * 8 + 2;
-        let max_width = (self.width as i32 - x - 40).max(advance);
-        let line_height = scale * 11;
-        let mut line_x = 0;
+    fn text(&mut self, font: &Font, text: &str, x: i32, style: TextStyle) {
+        let size = style.size.max(10) as f32;
+        let line_height = (size * 1.5).ceil() as i32;
+        let max_x = self.width as i32 - 40;
+        let mut cursor = x;
         for word in text.split_whitespace() {
-            let word_width = word.chars().count() as i32 * advance;
-            if line_x > 0 && line_x + word_width > max_width { self.y += line_height; line_x = 0; }
+            let word_width: i32 = word.chars().map(|ch| font.metrics(ch, size).advance_width.ceil() as i32).sum();
+            if cursor > x && cursor + word_width > max_x { self.y += line_height; cursor = x; }
             for ch in word.chars() {
-                if line_x + advance > max_width && line_x > 0 { self.y += line_height; line_x = 0; }
-                self.glyph(x + line_x, self.y, ch, scale, style.color, style.bold);
-                line_x += advance;
+                let advance = font.metrics(ch, size).advance_width.ceil() as i32;
+                if cursor > x && cursor + advance > max_x { self.y += line_height; cursor = x; }
+                self.glyph(font, cursor, self.y, ch, size, style.color);
+                if style.bold { self.glyph(font, cursor + 1, self.y, ch, size, style.color); }
+                cursor += advance;
             }
-            line_x += advance;
+            cursor += font.metrics(' ', size).advance_width.ceil() as i32;
         }
-        self.y += line_height + 3;
+        self.y += line_height;
         self.bottom = self.bottom.max(self.y);
     }
-    fn paint(&mut self, node: &Node, inherited: TextStyle, hidden: bool, depth: usize) {
+    fn paint(&mut self, font: &Font, node: &Node, inherited: TextStyle, hidden: bool, depth: usize) {
         match node {
-            Node::Text(t) if !hidden => self.text(t, 40 + (depth.min(3) as i32 * 10), inherited),
+            Node::Text(t) if !hidden => self.text(font, t, 40 + (depth.min(3) as i32 * 10), inherited),
             Node::Text(_) => (),
             Node::Element { tag, style, children } => {
                 if hidden || matches!(tag.as_str(), "head" | "script" | "style" | "title" | "meta") { return; }
@@ -170,7 +182,7 @@ impl Renderer {
                     self.rect(30, self.y, self.width as i32 - 60, 35, bg);
                 }
                 let next_depth = if matches!(tag.as_str(), "ul" | "li") { depth + 1 } else { depth };
-                for child in children { self.paint(child, s, false, next_depth); }
+                for child in children { self.paint(font, child, s, false, next_depth); }
                 if block { self.y += css_px(style, "margin-bottom").unwrap_or(5).clamp(0, 100); }
                 self.bottom = self.bottom.max(self.y);
             }
@@ -209,6 +221,9 @@ fn make_window(fullscreen: bool) -> Result<Window, minifb::Error> {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     win::dpi_awareness();
+    let font_bytes = fs::read(r"C:\Windows\Fonts\segoeui.ttf")
+        .or_else(|_| fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))?;
+    let font = Font::from_bytes(font_bytes, FontSettings::default())?;
     let input = env::args().nth(1).unwrap_or_else(|| "examples/welcome.html".into());
     let html = fs::read_to_string(&input)?;
     let dom = parse_html(&html);
@@ -224,7 +239,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (w, h) = window.get_size();
         if w == 0 || h == 0 { window.update(); continue; }
         let mut renderer = Renderer::new(w, h, scroll);
-        renderer.paint(&dom, TextStyle { size: 16, color: 0xcbd5e1, bold: false }, false, 0);
+        renderer.paint(&font, &dom, TextStyle { size: 16, color: 0xcbd5e1, bold: false }, false, 0);
         let max_scroll = (renderer.bottom + 60 - h as i32).max(0);
         let wheel = window.get_scroll_wheel().map(|(_, y)| y).unwrap_or(0.0);
         if wheel != 0.0 { scroll -= (wheel * 65.0) as i32; }
