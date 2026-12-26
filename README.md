@@ -1,4 +1,4 @@
-# TODIOX Engine 0.7 (experimental)
+# TODIOX Engine 0.8 (experimental)
 
 Engine de renderizacao propria em Rust. Projeto independente de `meu_navegador`.
 
@@ -26,12 +26,14 @@ O Google pode exibir apenas texto ou elementos parciais: **nao ha JavaScript, fo
 - PNG/JPEG locais; demonstracao PNG gerada automaticamente.
 - Navegacao por links locais e HTTP(S), voltar/avancar e rolagem.
 - HTTPS via biblioteca Rust `ureq` (transporte, **nao** motor de renderizacao).
+- CSS remoto inicial: ate 3 folhas externas, 512 KiB cada, com timeout.
+- Entidades HTML nomeadas e numericas via `html-escape`.
 - Limite de 2 MiB por documento HTML e timeouts de rede.
 - Scripts ignorados na renderizacao; **nenhum JavaScript e executado**.
 - Janela `minifb` para mostrar o framebuffer e capturar entrada.
 
 ## Limites e proximos passos
 
-A renderizacao atual recria o framebuffer a cada quadro e ainda pode decodificar imagens repetidamente; isso precisa de cache, layout persistente e renderizacao apenas de areas alteradas. Nao ha garantia de baixo uso de RAM sem benchmarks no Windows. CSS remoto, formularios de pesquisa, cookies, codificacao de texto, acessibilidade, DOM dinamico e JavaScript estao pendentes. Nao use a engine para autenticar em contas nem inserir dados sensiveis.
+A renderizacao atual recria o framebuffer a cada quadro e ainda pode decodificar imagens repetidamente; isso precisa de cache, layout persistente e renderizacao apenas de areas alteradas. Nao ha garantia de baixo uso de RAM sem benchmarks no Windows. CSS remoto complexo, formularios de pesquisa, cookies, codificacao de texto, acessibilidade, DOM dinamico e JavaScript estao pendentes. Nao use a engine para autenticar em contas nem inserir dados sensiveis.
 
 Para uma pagina de verdade, apenas receber HTML por HTTPS **nao equivale** a renderiza-la corretamente. A compatibilidade sera incremental.
