@@ -1,4 +1,4 @@
-use std::{env, fs, io::Read, path::{Path, PathBuf}};
+use std::{env, fs, io::Read, path::{Path, PathBuf}, collections::hash_map::DefaultHasher, hash::{Hash, Hasher}};
 use url::Url;
 use image::GenericImageView;
 use fontdue::{Font, FontSettings};
@@ -159,17 +159,38 @@ fn parse_css(source: &str) -> Vec<CssRule> {
     }
     result
 }
+fn selector_specificity(selector: &str, tag: &str, id: &str, classes: &str) -> u8 {
+    // Support simple compound selectors (div.foo#bar), not ancestor combinators.
+    let selector = selector.trim();
+    if selector.contains([' ', '>', '+', '~', '[', ':']) { return 0; }
+    let mut specificity = 0_u8;
+    let mut token = String::new();
+    let mut mode = 't';
+    for ch in selector.chars().chain(std::iter::once('.')) {
+        if ch == '.' || ch == '#' {
+            if !token.is_empty() {
+                let ok = match mode {
+                    't' => token == "*" || token.eq_ignore_ascii_case(tag),
+                    'c' => classes.split_whitespace().any(|v| v == token),
+                    'i' => token == id,
+                    _ => false,
+                };
+                if !ok { return 0; }
+                specificity = specificity.saturating_add(match mode { 'i' => 100, 'c' => 10, _ => 1 });
+            }
+            token.clear();
+            mode = if ch == '#' { 'i' } else { 'c' };
+        } else { token.push(ch); }
+    }
+    specificity
+}
 fn compute_style(tag: &str, attrs: &str, inline: &str, rules: &[CssRule]) -> String {
     let id = attr_value(attrs, "id").unwrap_or_default();
     let classes = attr_value(attrs, "class").unwrap_or_default();
     let mut matches: Vec<(u8, usize, &str)> = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
         let selector = rule.selector.as_str();
-        let specificity = if let Some(name) = selector.strip_prefix('#') {
-            if name == id { 3 } else { 0 }
-        } else if let Some(name) = selector.strip_prefix('.') {
-            if classes.split_whitespace().any(|class| class == name) { 2 } else { 0 }
-        } else if selector.eq_ignore_ascii_case(tag) { 1 } else { 0 };
+        let specificity = selector_specificity(selector, tag, &id, &classes);
         if specificity > 0 { matches.push((specificity, i, &rule.declarations)); }
     }
     matches.sort_by_key(|(specificity, index, _)| (*specificity, *index));
@@ -213,8 +234,10 @@ impl Renderer {
         for py in y0..y1 { for px in x0..x1 { self.pixels[py * self.width + px] = c; } }
     }
     fn image(&mut self, src: &str, requested_w: Option<i32>, requested_h: Option<i32>) {
-        if src.contains("://") { return; }
-        let path = self.page.parent().unwrap_or(Path::new(".")).join(src);
+        let source = self.page.to_string_lossy();
+        let path = if source.starts_with("http") {
+            match resolve_link(&source, src) { Some(url) => image_cache_path(&url), None => return }
+        } else { self.page.parent().unwrap_or(Path::new(".")).join(src) };
         let Ok(img) = image::open(path) else { self.y += 28; return; };
         let (iw, ih) = img.dimensions();
         if iw == 0 || ih == 0 { return; }
@@ -376,7 +399,10 @@ impl Renderer {
                 let border_color = css_value(style, "border-color").and_then(color).unwrap_or(0x475569);
                 let margin_right = css_px(style, "margin-right").unwrap_or(0).clamp(0, 300);
                 let width = css_px(style, "width").map(|v| v.clamp(1, old_right - old_x)).unwrap_or(old_right - old_x - margin_right);
-                let box_x = old_x + css_px(style, "margin-left").unwrap_or(0).clamp(0, 300);
+                let mut box_x = old_x + css_px(style, "margin-left").unwrap_or(0).clamp(0, 300);
+                if css_value(style, "margin-left") == Some("auto") && css_value(style, "margin-right") == Some("auto") {
+                    box_x = old_x + (old_right - old_x - width).max(0) / 2;
+                }
                 let box_w = width.max(1).min((old_right - box_x).max(1));
                 let box_y = self.y;
                 self.x = box_x;
@@ -384,7 +410,7 @@ impl Renderer {
                 let padding = css_px(style, "padding").unwrap_or(0).clamp(0, 100);
                 let margin_left = css_px(style, "margin-left").unwrap_or(0).clamp(0, 300);
                 if block { self.y += padding + border; self.x += padding + border; self.right -= padding + border; }
-                if css_value(style, "display") == Some("flex") {
+                if css_value(style, "display") == Some("flex") && css_value(style, "flex-direction") != Some("column") {
                     // Experimental single-line flex: intrinsic widths, gap and main-axis alignment.
                     let row_top = self.y;
                     let row_left = self.x;
@@ -508,6 +534,49 @@ fn ensure_demo_image(page: &Path) {
     if let Err(err) = img.save(&file) { eprintln!("Nao foi possivel criar imagem de demonstracao: {err}"); }
 }
 const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
+fn image_cache_path(url: &str) -> PathBuf {
+    let mut hash = DefaultHasher::new();
+    url.hash(&mut hash);
+    std::env::temp_dir().join("todiox-engine-images").join(format!("{:016x}.img", hash.finish()))
+}
+fn fetch_images(dom: &Node, base: &str) {
+    fn walk(node: &Node, base: &str, count: &mut usize) {
+        if let Node::Element { tag, attrs, children, .. } = node {
+            if tag == "img" && *count < 12 {
+                if let Some(src) = attr_value(attrs, "src") {
+                    if let Some(url) = resolve_link(base, &src) {
+                        let path = image_cache_path(&url);
+                        if !path.exists() {
+                            *count += 1;
+                            if let Ok(response) = ureq::AgentBuilder::new()
+                                .timeout_connect(std::time::Duration::from_secs(2))
+                                .timeout_read(std::time::Duration::from_secs(3))
+                                .build().get(&url).call() {
+                                let mut bytes = Vec::new();
+                                if response.into_reader().take(2_000_001).read_to_end(&mut bytes).is_ok()
+                                    && bytes.len() <= 2_000_000 && image::load_from_memory(&bytes).is_ok() {
+                                    if let Some(parent) = path.parent() {
+                                        let _ = fs::create_dir_all(parent);
+                                        let _ = fs::write(path, bytes);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for child in children { walk(child, base, count); }
+        }
+    }
+    let mut count = 0;
+    walk(dom, base, &mut count);
+}
+fn response_charset_hint(bytes: &[u8]) -> String {
+    let sample = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
+    if sample.contains("charset=windows-1252") { "windows-1252".into() }
+    else if sample.contains("charset=iso-8859-1") { "iso-8859-1".into() }
+    else { "utf-8".into() }
+}
 fn read_document(location: &str) -> Result<String, Box<dyn std::error::Error>> {
     if location.starts_with("https://") || location.starts_with("http://") {
         let response = ureq::AgentBuilder::new()
@@ -521,7 +590,11 @@ fn read_document(location: &str) -> Result<String, Box<dyn std::error::Error>> {
         let mut bytes = Vec::new();
         response.into_reader().take((MAX_HTML_BYTES + 1) as u64).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_HTML_BYTES { return Err("HTML excede limite de 2 MiB".into()); }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        // UTF-8 is the default for HTML5; preserve valid UTF-8 without replacement.
+        let encoding = response_charset_hint(&bytes);
+        if encoding == "windows-1252" || encoding == "iso-8859-1" {
+            Ok(bytes.iter().map(|&b| char::from(b)).collect())
+        } else { Ok(String::from_utf8_lossy(&bytes).into_owned()) }
     } else {
         let meta = fs::metadata(location)?;
         if meta.len() > MAX_HTML_BYTES as u64 { return Err("HTML local excede limite de 2 MiB".into()); }
@@ -599,6 +672,7 @@ fn open_document(location: &str) -> Result<(Node, Vec<CssRule>), Box<dyn std::er
     let dom = parse_html(&cleaned);
     let rules = if location.starts_with("https://") || location.starts_with("http://") { remote_styles(&dom, location) }
         else { load_styles(&dom, Path::new(location)) };
+    if location.starts_with("http") { fetch_images(&dom, location); }
     Ok((dom, rules))
 }
 fn key_character(key: Key, shift: bool) -> Option<char> {
@@ -796,6 +870,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn compound_css_selectors() {
+        assert!(selector_specificity("div.search#main", "div", "main", "search other") > 0);
+        assert_eq!(selector_specificity("div.other", "div", "main", "search"), 0);
+    }
     #[test] fn rgb_css_colors() {
         assert_eq!(color("rgb(12, 34, 56)"), Some(0x0c2238));
         assert_eq!(color("rgba(12, 34, 56, 0.5)"), Some(0x0c2238));
