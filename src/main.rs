@@ -585,7 +585,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut history = vec![current_location.clone()];
     let mut history_index = 0_usize;
     while window.is_open() {
-        if window.is_key_pressed(Key::Escape, KeyRepeat::No) && !editing_address { break; }
+        let escape_pressed = window.is_key_pressed(Key::Escape, KeyRepeat::No);
+        if escape_pressed && !editing_address { break; }
         if window.is_key_pressed(Key::F11, KeyRepeat::No) {
             fullscreen = !fullscreen;
             drop(window);
@@ -595,7 +596,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             editing_address = true;
             address_input = current_location.clone();
         }
-        if editing_address && window.is_key_pressed(Key::Escape, KeyRepeat::No) {
+        if editing_address && escape_pressed {
             editing_address = false;
         }
         if editing_address {
