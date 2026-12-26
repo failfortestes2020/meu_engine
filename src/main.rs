@@ -324,14 +324,16 @@ impl Renderer {
                     let row_left = self.x;
                     let row_right = self.right;
                     let count = children.iter().filter(|n| matches!(n, Node::Element { .. })).count().max(1) as i32;
-                    let cell_width = ((row_right - row_left) / count).max(1);
                     let mut index = 0;
                     let mut row_bottom = row_top;
                     for child in children {
                         if matches!(child, Node::Text(t) if t.trim().is_empty()) { continue; }
                         self.y = row_top;
-                        self.x = row_left + index * cell_width;
-                        self.right = (self.x + cell_width).min(row_right);
+                        let gap = css_px(style, "gap").unwrap_or(12).max(0);
+                        let usable = (row_right - row_left - gap * (count - 1)).max(count);
+                        let column = (usable / count).max(1);
+                        self.x = row_left + index * (column + gap);
+                        self.right = (self.x + column).min(row_right);
                         self.paint(font, child, s, false, next_depth, rules, links, href);
                         row_bottom = row_bottom.max(self.y);
                         index += 1;
@@ -395,12 +397,28 @@ fn make_window(fullscreen: bool) -> Result<Window, minifb::Error> {
     if !fullscreen { win::maximize(); }
     Ok(window)
 }
+fn ensure_demo_image(page: &Path) {
+    let Some(dir) = page.parent() else { return; };
+    let file = dir.join("todiox-demo.png");
+    if file.exists() { return; }
+    let mut img = image::RgbImage::new(640, 240);
+    for y in 0..240 {
+        for x in 0..640 {
+            let r = (20 + x * 65 / 640) as u8;
+            let g = (65 + y * 95 / 240) as u8;
+            let b = (125 + x * 85 / 640) as u8;
+            img.put_pixel(x, y, image::Rgb([r, g, b]));
+        }
+    }
+    if let Err(err) = img.save(&file) { eprintln!("Nao foi possivel criar imagem de demonstracao: {err}"); }
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     win::dpi_awareness();
     let font_bytes = fs::read(r"C:\Windows\Fonts\segoeui.ttf")
         .or_else(|_| fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))?;
     let font = Font::from_bytes(font_bytes, FontSettings::default())?;
     let input = env::args().nth(1).unwrap_or_else(|| "examples/welcome.html".into());
+    ensure_demo_image(Path::new(&input));
     let html = fs::read_to_string(&input)?;
     let mut current_path = PathBuf::from(&input);
     let mut dom = parse_html(&html);
