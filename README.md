@@ -1,25 +1,37 @@
-# TODIOX Engine 0.2
+# TODIOX Engine 0.7 (experimental)
 
-Engine experimental independente, escrita em Rust. **Nao altera o repositorio meu_navegador.**
+Engine de renderizacao propria em Rust. Projeto independente de `meu_navegador`.
 
-## Executar no Windows
+## Rodar no Windows
 
 ```powershell
+git pull origin main
+cargo test
 cargo run --release -- examples/welcome.html
 ```
 
-Abre uma janela nativa maximizada. **F11** alterna tela cheia sem bordas; **Esc** fecha; roda do mouse, setas, Page Up/Down, Home/End fazem rolagem. Redimensionar a janela recalcula a largura do texto.
+Primeiro teste de acesso HTTPS a uma pagina real:
 
-## Implementado
+```powershell
+cargo run --release -- https://www.google.com
+```
 
-- Parser HTML recursivo proprio (subset experimental)
-- Layout vertical e quebra de linha propria
-- Renderizacao raster de texto e retangulos em buffer RGB proprio
-- Algumas tags HTML e estilos CSS inline (color, font-size, font-weight, margin-top, margin-bottom, background-color, display:none)
-- Janela nativa usando minifb **somente para exibir pixels e ler teclado/mouse**
+O Google pode exibir apenas texto ou elementos parciais: **nao ha JavaScript, formularios, CSS remoto ou suporte completo a HTML moderno**. O teste verifica principalmente download HTTPS, parsing inicial e desenho do HTML retornado. O Google pode bloquear ou variar o HTML servido a clientes experimentais.
 
-## Limitacoes importantes
+## O que ja existe
 
-Nao e uma engine compativel com padroes web modernos. Nao possui HTTPS, rede, imagens, JavaScript, Flexbox, Grid, seletores CSS ou fontes proporcionais. A fonte bitmap basica nao cobre bem caracteres acentuados. Elementos inline ainda nao compartilham a mesma linha. O modo tela cheia usa uma janela sem bordas nas dimensoes do monitor principal.
+- Parser HTML experimental, fontes TrueType, pintura raster independente.
+- CSS inline, interno e externo para arquivos locais; seletores basicos.
+- Box Model parcial e layout flex horizontal simplificado.
+- PNG/JPEG locais; demonstracao PNG gerada automaticamente.
+- Navegacao por links locais e HTTP(S), voltar/avancar e rolagem.
+- HTTPS via biblioteca Rust `ureq` (transporte, **nao** motor de renderizacao).
+- Limite de 2 MiB por documento HTML e timeouts de rede.
+- Scripts ignorados na renderizacao; **nenhum JavaScript e executado**.
+- Janela `minifb` para mostrar o framebuffer e capturar entrada.
 
-O objetivo e evoluir gradualmente o parser, CSS, layout, renderizacao e interacao, mantendo a engine independente de WebView2/Chromium/Servo.
+## Limites e proximos passos
+
+A renderizacao atual recria o framebuffer a cada quadro e ainda pode decodificar imagens repetidamente; isso precisa de cache, layout persistente e renderizacao apenas de areas alteradas. Nao ha garantia de baixo uso de RAM sem benchmarks no Windows. CSS remoto, formularios de pesquisa, cookies, codificacao de texto, acessibilidade, DOM dinamico e JavaScript estao pendentes. Nao use a engine para autenticar em contas nem inserir dados sensiveis.
+
+Para uma pagina de verdade, apenas receber HTML por HTTPS **nao equivale** a renderiza-la corretamente. A compatibilidade sera incremental.
