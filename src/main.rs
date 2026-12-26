@@ -822,6 +822,7 @@ fn paint_google_home(renderer: &mut Renderer, font: &Font, query: &str, inputs: 
     inputs.push(HitInput { left: search_x, right: search_x + search_w, top: search_y, bottom: search_y + 48, name: "q".into() });
     let button_y = search_y + 78;
     for (label, bx, bw) in [("Pesquisa Google", center - 165, 155), ("Estou com sorte", center + 10, 155)] {
+        inputs.push(HitInput { left: bx, right: bx + bw, top: button_y, bottom: button_y + 38, name: "q-submit".into() });
         renderer.rect(bx, button_y, bw, 38, 0x334155);
         renderer.rect(bx + 1, button_y + 1, bw - 2, 36, 0x263448);
         let mut tx = bx + 12;
@@ -952,7 +953,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let bar_y = ((h as i32 - bar_h) as f32 * scroll as f32 / max_scroll as f32) as i32;
             renderer.rect(w as i32 - 6, scroll + bar_y, 4, bar_h, 0x475569);
         }
-        if !editing_address && window.is_key_pressed(Key::Backspace, KeyRepeat::No) && history_index > 0 {
+        if !editing_address && !editing_search && window.is_key_pressed(Key::Backspace, KeyRepeat::No) && history_index > 0 {
             let target = history_index - 1;
             if let Ok((next_dom, next_rules)) = open_document(&history[target]) {
                 history_index = target;
@@ -975,7 +976,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 } else {
-                if let Some(hit) = inputs.iter().find(|hit| (mx as i32) >= hit.left && (mx as i32) <= hit.right && (my as i32 + scroll) >= hit.top && (my as i32 + scroll) <= hit.bottom && hit.name == "q") {
+                if inputs.iter().any(|hit| (mx as i32) >= hit.left && (mx as i32) <= hit.right && (my as i32 + scroll) >= hit.top && (my as i32 + scroll) <= hit.bottom && hit.name == "q-submit") {
+                    if !search_text.trim().is_empty() {
+                        let mut url = Url::parse("https://www.google.com/search")?;
+                        url.query_pairs_mut().append_pair("q", search_text.trim());
+                        let next = url.to_string();
+                        if let Ok((next_dom, next_rules)) = open_document(&next) {
+                            history.truncate(history_index + 1);
+                            history.push(next.clone());
+                            history_index += 1;
+                            current_location = next.clone();
+                            current_path = PathBuf::from(next);
+                            dom = next_dom;
+                            rules = next_rules;
+                            scroll = 0;
+                            editing_search = false;
+                        }
+                    }
+                } else if let Some(hit) = inputs.iter().find(|hit| (mx as i32) >= hit.left && (mx as i32) <= hit.right && (my as i32 + scroll) >= hit.top && (my as i32 + scroll) <= hit.bottom && hit.name == "q") {
                     let _ = hit;
                     editing_search = true;
                     editing_address = false;
