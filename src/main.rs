@@ -284,6 +284,22 @@ impl Renderer {
             Node::Text(_) => (),
             Node::Element { tag, style, attrs, children } => {
                 if hidden || matches!(tag.as_str(), "head" | "script" | "style" | "title" | "meta") { return; }
+                if tag == "button" {
+                    let label = attr_value(attrs, "aria-label").or_else(|| attr_value(attrs, "value"))
+                        .or_else(|| children.iter().find_map(|n| if let Node::Text(t) = n { Some(t.clone()) } else { None }))
+                        .unwrap_or_else(|| "Botao".into());
+                    let w = (label.chars().count() as i32 * 9 + 28).clamp(80, (self.right - self.x).max(80));
+                    let y = self.y;
+                    self.rect(self.x, y, w, 36, 0x334155);
+                    self.rect(self.x + 1, y + 1, w - 2, 34, 0x1e293b);
+                    let mut x = self.x + 12;
+                    for ch in label.chars().take(70) {
+                        x += self.glyph(font, x, y + 10, ch, 14.0, 0xe2e8f0);
+                    }
+                    self.y += 44;
+                    self.bottom = self.bottom.max(self.y);
+                    return;
+                }
                 if tag == "input" {
                     let kind = attr_value(attrs, "type").unwrap_or_else(|| "text".into());
                     if matches!(kind.as_str(), "hidden" | "checkbox" | "radio") { return; }
