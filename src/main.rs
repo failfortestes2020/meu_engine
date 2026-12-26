@@ -25,6 +25,7 @@ fn parse_nodes(src: &str, pos: &mut usize, closing: Option<&str>) -> Vec<Node> {
             while *pos < b.len() && is_name(b[*pos]) { *pos += 1; }
             let tag = src[start..*pos].to_ascii_lowercase();
             while *pos < b.len() && b[*pos] != b'>' { *pos += 1; }
+            if *pos < b.len() { *pos += 1; }
             if closing == Some(tag.as_str()) { break; }
             continue;
         }
@@ -38,7 +39,7 @@ fn parse_nodes(src: &str, pos: &mut usize, closing: Option<&str>) -> Vec<Node> {
             }
             let start = *pos;
             while *pos < b.len() && is_name(b[*pos]) { *pos += 1; }
-            if start == *pos { continue; }
+            if start == *pos { while *pos < b.len() && b[*pos] != 62 { *pos += 1; } if *pos < b.len() { *pos += 1; } continue; }
             let tag = src[start..*pos].to_ascii_lowercase();
             let attr_start = *pos;
             let mut quote = None;
@@ -164,13 +165,13 @@ impl Renderer {
                 if css_value(style, "font-weight") == Some("bold") { s.bold = true; }
                 if css_value(style, "display") == Some("none") { return; }
                 let block = matches!(tag.as_str(), "p" | "div" | "section" | "article" | "h1" | "h2" | "h3" | "ul" | "li");
-                if block { self.y += css_px(style, "margin-top").unwrap_or(12).clamp(0, 100); }
+                if block { self.y += css_px(style, "margin-top").unwrap_or(6).clamp(0, 100); }
                 if let Some(bg) = css_value(style, "background-color").and_then(color) {
                     self.rect(30, self.y, self.width as i32 - 60, 35, bg);
                 }
                 let next_depth = if matches!(tag.as_str(), "ul" | "li") { depth + 1 } else { depth };
                 for child in children { self.paint(child, s, false, next_depth); }
-                if block { self.y += css_px(style, "margin-bottom").unwrap_or(8).clamp(0, 100); }
+                if block { self.y += css_px(style, "margin-bottom").unwrap_or(5).clamp(0, 100); }
                 self.bottom = self.bottom.max(self.y);
             }
         }
@@ -181,9 +182,11 @@ mod win {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetSystemMetrics(index: i32) -> i32;
+        fn SetProcessDPIAware() -> i32;
         fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
         fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
     }
+    pub fn dpi_awareness() { unsafe { SetProcessDPIAware(); } }
     pub fn screen() -> (usize, usize) { unsafe { (GetSystemMetrics(0) as usize, GetSystemMetrics(1) as usize) } }
     pub fn maximize() {
         let title: Vec<u16> = "TODIOX Engine 0.2\0".encode_utf16().collect();
@@ -192,6 +195,7 @@ mod win {
 }
 #[cfg(not(windows))]
 mod win {
+    pub fn dpi_awareness() {}
     pub fn screen() -> (usize, usize) { (1280, 720) }
     pub fn maximize() {}
 }
@@ -204,6 +208,7 @@ fn make_window(fullscreen: bool) -> Result<Window, minifb::Error> {
     Ok(window)
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    win::dpi_awareness();
     let input = env::args().nth(1).unwrap_or_else(|| "examples/welcome.html".into());
     let html = fs::read_to_string(&input)?;
     let dom = parse_html(&html);
