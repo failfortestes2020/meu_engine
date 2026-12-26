@@ -254,7 +254,8 @@ impl Renderer {
                 if tag == "hr" { self.rect(40, self.y + 8, self.width as i32 - 80, 1, 0x334155); self.y += 25; return; }
                 let computed = compute_style(tag, attrs, style, rules);
                 let style = computed.as_str();
-                let href = attr_value(attrs, "href").filter(|_| tag == "a").or(active_link);
+                let own_href = attr_value(attrs, "href").filter(|_| tag == "a");
+                let href = own_href.as_deref().or(active_link);
                 let start_y = self.y;
                 let mut s = inherited;
                 match tag.as_str() {
