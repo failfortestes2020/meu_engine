@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(strip_active_content("<p>A</p><script>ignored()</script><p>B</p>"), "<p>A</p><p>B</p>");
     }
     #[test] fn nested_html() { let d = parse_html("<h1>Ola</h1><p>Mundo</p>"); assert!(format!("{d:?}").contains("Mundo")); }
-    #[test] fn entities() { assert_eq!(decode_entities("A &amp; B"), "A & B"); }
+    #[test] fn entities() { assert_eq!(decode_entities("A &amp; B"), "A & B"); assert_eq!(decode_entities("Ol&#225; &copy;"), "Olá ©"); }
     #[test] fn css_cascade() {
         let rules = parse_css("p { color: red; } .note { color: blue; } #hero { color: #123456; }");
         let computed = compute_style("p", "class='note' id='hero'", "", &rules);
