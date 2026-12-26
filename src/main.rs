@@ -435,7 +435,7 @@ impl Renderer {
                     self.x = row_left;
                     self.right = row_right;
                 } else {
-                    for child in children { self.paint(font, child, s, false, next_depth + usize::from(margin_left > 0), rules, links, href); }
+                    for child in children { self.paint(font, child, s, false, next_depth + usize::from(margin_left > 0), rules, links, href, inputs, search_text); }
                 }
                 if block { self.y += padding + border; }
                 let explicit_height = css_px(style, "height").unwrap_or(0).max(0);
