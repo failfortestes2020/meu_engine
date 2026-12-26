@@ -713,6 +713,50 @@ fn destination_from_input(value: &str) -> String {
         url.into()
     }
 }
+// Compatibility layout for the Google search landing page. This is a native
+// Rust rendering path, not a WebView or a claim of full CSS/JS support.
+fn google_home(location: &str) -> bool {
+    Url::parse(location).ok().map(|u| {
+        matches!(u.host_str(), Some("www.google.com" | "google.com" | "www.google.com.br" | "google.com.br"))
+            && (u.path() == "/" || u.path().is_empty())
+    }).unwrap_or(false)
+}
+fn paint_google_home(renderer: &mut Renderer, font: &Font, query: &str, inputs: &mut Vec<HitInput>, editing: bool) {
+    let w = renderer.width as i32;
+    let h = renderer.height as i32;
+    // The native search layout stays responsive to window size.
+    let center = w / 2;
+    let logo_y = (h / 2 - 185).max(115);
+    let letters = [('G', 0x4285f4), ('o', 0xea4335), ('o', 0xfbbc05),
+        ('g', 0x4285f4), ('l', 0x34a853), ('e', 0xea4335)];
+    let logo_size = if w < 650 { 45.0 } else { 70.0 };
+    let logo_width: i32 = letters.iter().map(|(ch, _)| font.metrics(*ch, logo_size).advance_width.ceil() as i32).sum();
+    let mut x = center - logo_width / 2;
+    for (ch, color) in letters {
+        x += renderer.glyph(font, x, logo_y, ch, logo_size, color);
+    }
+    let search_w = (w - 60).clamp(180, 580);
+    let search_x = center - search_w / 2;
+    let search_y = logo_y + logo_size as i32 + 38;
+    renderer.rect(search_x, search_y, search_w, 48, 0x475569);
+    renderer.rect(search_x + 1, search_y + 1, search_w - 2, 46, 0x172033);
+    let mut text_x = search_x + 20;
+    let hint = if query.is_empty() { "Pesquisar no Google" } else { query };
+    let hint_color = if query.is_empty() { 0x94a3b8 } else { 0xf1f5f9 };
+    for ch in hint.chars().take(((search_w - 50) / 9).max(1) as usize) {
+        text_x += renderer.glyph(font, text_x, search_y + 15, ch, 17.0, hint_color);
+    }
+    if editing { renderer.rect(text_x + 2, search_y + 12, 2, 22, 0xe2e8f0); }
+    inputs.push(HitInput { left: search_x, right: search_x + search_w, top: search_y, bottom: search_y + 48, name: "q".into() });
+    let button_y = search_y + 78;
+    for (label, bx, bw) in [("Pesquisa Google", center - 165, 155), ("Estou com sorte", center + 10, 155)] {
+        renderer.rect(bx, button_y, bw, 38, 0x334155);
+        renderer.rect(bx + 1, button_y + 1, bw - 2, 36, 0x263448);
+        let mut tx = bx + 12;
+        for ch in label.chars() { tx += renderer.glyph(font, tx, button_y + 11, ch, 14.0, 0xe2e8f0); }
+    }
+    renderer.bottom = renderer.bottom.max(button_y + 55);
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     win::dpi_awareness();
     let font_bytes = fs::read(r"C:\Windows\Fonts\segoeui.ttf")
@@ -802,7 +846,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut renderer = Renderer::new(w, h, scroll, &current_path);
         let mut links = Vec::new();
         let mut inputs = Vec::new();
-        renderer.paint(&font, &dom, TextStyle { size: 16, color: 0xcbd5e1, bold: false }, false, 0, &rules, &mut links, None, &mut inputs, &search_text);
+        if google_home(&current_location) {
+            paint_google_home(&mut renderer, &font, &search_text, &mut inputs, editing_search);
+        } else {
+            renderer.paint(&font, &dom, TextStyle { size: 16, color: 0xcbd5e1, bold: false }, false, 0, &rules, &mut links, None, &mut inputs, &search_text);
+        }
         // Fixed navigation strip, painted in viewport coordinates.
         let bar_y = scroll;
         renderer.rect(0, bar_y, w as i32, 34, 0x172033);
@@ -887,6 +935,11 @@ mod tests {
     #[test] fn compound_css_selectors() {
         assert!(selector_specificity("div.search#main", "div", "main", "search other") > 0);
         assert_eq!(selector_specificity("div.other", "div", "main", "search"), 0);
+    }
+    #[test] fn google_home_detection() {
+        assert!(google_home("https://www.google.com/"));
+        assert!(!google_home("https://www.google.com/search?q=rust"));
+        assert!(!google_home("https://notgoogle.com/"));
     }
     #[test] fn rgb_css_colors() {
         assert_eq!(color("rgb(12, 34, 56)"), Some(0x0c2238));
