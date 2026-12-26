@@ -308,7 +308,7 @@ impl Renderer {
             Node::Text(_) => (),
             Node::Element { tag, style, attrs, children } => {
                 if hidden || matches!(tag.as_str(), "head" | "script" | "style" | "title" | "meta") { return; }
-                if tag == "button" {
+                if tag == "button" || (tag == "input" && matches!(attr_value(attrs, "type").as_deref(), Some("submit" | "button"))) {
                     let label = attr_value(attrs, "aria-label").or_else(|| attr_value(attrs, "value"))
                         .or_else(|| children.iter().find_map(|n| if let Node::Text(t) = n { Some(t.clone()) } else { None }))
                         .unwrap_or_else(|| "Botao".into());
@@ -395,7 +395,7 @@ impl Renderer {
                 }
                 if let Some(v) = css_px(style, "font-size") { s.size = v.clamp(8, 80); }
                 if css_value(style, "font-weight") == Some("bold") { s.bold = true; }
-                if css_value(style, "display") == Some("none") { return; }
+                if css_value(style, "display") == Some("none") || css_value(style, "visibility") == Some("hidden") { return; }
                 let block = matches!(tag.as_str(), "p" | "div" | "section" | "article" | "main" | "header" | "footer" | "nav" | "form" | "h1" | "h2" | "h3" | "ul" | "li");
                 if block { self.y += css_px(style, "margin-top").unwrap_or(3).clamp(0, 100); }
                 if let Some(bg) = css_value(style, "background-color").and_then(color) {
@@ -423,7 +423,7 @@ impl Renderer {
                 let padding = css_px(style, "padding").unwrap_or(0).clamp(0, 100);
                 let margin_left = css_px(style, "margin-left").unwrap_or(0).clamp(0, 300);
                 if block { self.y += padding + border; self.x += padding + border; self.right -= padding + border; }
-                if css_value(style, "display") == Some("flex") && css_value(style, "flex-direction") != Some("column") {
+                if matches!(css_value(style, "display"), Some("flex" | "inline-flex")) && css_value(style, "flex-direction") != Some("column") {
                     // Experimental single-line flex: intrinsic widths, gap and main-axis alignment.
                     let row_top = self.y;
                     let row_left = self.x;
@@ -598,6 +598,7 @@ fn read_document(location: &str) -> Result<String, Box<dyn std::error::Error>> {
             .redirects(5)
             .build()
             .get(location)
+            .set("Accept-Encoding", "identity")
             .set("User-Agent", "TODIOXEngine/0.9 (experimental Rust HTML renderer)")
             .call()?;
         let mut bytes = Vec::new();
@@ -606,7 +607,7 @@ fn read_document(location: &str) -> Result<String, Box<dyn std::error::Error>> {
         // UTF-8 is the default for HTML5; preserve valid UTF-8 without replacement.
         let encoding = response_charset_hint(&bytes);
         if encoding == "windows-1252" || encoding == "iso-8859-1" {
-            Ok(bytes.iter().map(|&b| char::from(b)).collect())
+            Ok(bytes.iter().map(|&b| if b >= 0x80 && b <= 0x9f { char::REPLACEMENT_CHARACTER } else { char::from(b) }).collect())
         } else { Ok(String::from_utf8_lossy(&bytes).into_owned()) }
     } else {
         let meta = fs::metadata(location)?;
