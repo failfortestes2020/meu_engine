@@ -276,7 +276,12 @@ impl Renderer {
             Node::Element { tag, style, attrs, children } => {
                 if hidden || matches!(tag.as_str(), "head" | "script" | "style" | "title" | "meta") { return; }
                 if tag == "img" {
-                    if let Some(src) = attr_value(attrs, "src") {\n                        let computed = compute_style(tag, attrs, style, rules);\n                        let width = css_px(&computed, "width").or_else(|| attr_value(attrs, "width").and_then(|v| v.parse().ok()));\n                        let height = css_px(&computed, "height").or_else(|| attr_value(attrs, "height").and_then(|v| v.parse().ok()));\n                        self.image(&src, width, height);\n                    }
+                    if let Some(src) = attr_value(attrs, "src") {
+                        let computed = compute_style(tag, attrs, style, rules);
+                        let width = css_px(&computed, "width").or_else(|| attr_value(attrs, "width").and_then(|v| v.parse().ok()));
+                        let height = css_px(&computed, "height").or_else(|| attr_value(attrs, "height").and_then(|v| v.parse().ok()));
+                        self.image(&src, width, height);
+                    }
                     return;
                 }
                 if tag == "br" { self.y += 20; return; }
