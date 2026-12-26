@@ -111,6 +111,7 @@ fn css_px(style: &str, name: &str) -> Option<i32> {
 #[derive(Debug, Clone)]
 struct CssRule { selector: String, declarations: String }
 struct HitLink { top: i32, bottom: i32, href: String }
+struct HitInput { top: i32, bottom: i32, name: String }
 fn attr_value(attrs: &str, key: &str) -> Option<String> {
     let bytes = attrs.as_bytes();
     let mut i = 0;
@@ -278,7 +279,7 @@ impl Renderer {
         self.y += line_height;
         self.bottom = self.bottom.max(self.y);
     }
-    fn paint(&mut self, font: &Font, node: &Node, inherited: TextStyle, hidden: bool, depth: usize, rules: &[CssRule], links: &mut Vec<HitLink>, active_link: Option<&str>) {
+    fn paint(&mut self, font: &Font, node: &Node, inherited: TextStyle, hidden: bool, depth: usize, rules: &[CssRule], links: &mut Vec<HitLink>, active_link: Option<&str>, inputs: &mut Vec<HitInput>, search_text: &str) {
         match node {
             Node::Text(t) if !hidden => self.text(font, t, self.x + (depth.min(3) as i32 * 10), inherited),
             Node::Text(_) => (),
@@ -310,10 +311,13 @@ impl Renderer {
                     let y = self.y;
                     self.rect(self.x, y, w, h, 0x334155);
                     self.rect(self.x + 1, y + 1, w - 2, h - 2, 0x111827);
-                    let label = attr_value(attrs, "placeholder")
+                    inputs.push(HitInput { top: y, bottom: y + h, name: attr_value(attrs, "name").unwrap_or_default() });
+                    let label = if !search_text.is_empty() && attr_value(attrs, "name").as_deref() == Some("q") {
+                        Some(search_text.to_string())
+                    } else { attr_value(attrs, "placeholder") }
                         .or_else(|| attr_value(attrs, "aria-label"))
                         .or_else(|| attr_value(attrs, "value"))
-                        .unwrap_or_else(|| "Campo de texto (sem interacao)".into());
+                        .unwrap_or_else(|| "Pesquisar".into());
                     let clipped: String = label.chars().take((w / 9).max(1) as usize).collect();
                     let mut x = self.x + 10;
                     for ch in clipped.chars() {
@@ -423,7 +427,7 @@ impl Renderer {
                         self.y = row_top;
                         self.x = cursor;
                         self.right = (cursor + width).min(row_right).max(cursor + 1);
-                        self.paint(font, child, s, false, next_depth, rules, links, href);
+                        self.paint(font, child, s, false, next_depth, rules, links, href, inputs, search_text);
                         row_bottom = row_bottom.max(self.y);
                         cursor += width + gap + extra_gap;
                     }
@@ -634,12 +638,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut scroll = 0_i32;
     let mut mouse_held = false;
     let mut editing_address = false;
+    let mut editing_search = false;
+    let mut search_text = String::new();
     let mut address_input = String::new();
     let mut history = vec![current_location.clone()];
     let mut history_index = 0_usize;
     while window.is_open() {
         let escape_pressed = window.is_key_pressed(Key::Escape, KeyRepeat::No);
-        if escape_pressed && !editing_address { break; }
+        if escape_pressed && !editing_address && !editing_search { break; }
+        if escape_pressed && editing_search { editing_search = false; }
         if window.is_key_pressed(Key::F11, KeyRepeat::No) {
             fullscreen = !fullscreen;
             drop(window);
@@ -675,11 +682,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 editing_address = false;
             }
         }
+        if editing_search {
+            let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
+            for key in window.get_keys_pressed(KeyRepeat::Yes) {
+                if key == Key::Backspace { search_text.pop(); }
+                else if let Some(ch) = key_character(key, shift) {
+                    if search_text.len() < 2048 { search_text.push(ch); }
+                }
+            }
+            if window.is_key_pressed(Key::Enter, KeyRepeat::No) && !search_text.trim().is_empty() {
+                let mut target = Url::parse("https://www.google.com/search")?;
+                target.query_pairs_mut().append_pair("q", search_text.trim());
+                let next = target.to_string();
+                if let Ok((next_dom, next_rules)) = open_document(&next) {
+                    history.truncate(history_index + 1);
+                    history.push(next.clone());
+                    history_index += 1;
+                    current_location = next.clone();
+                    current_path = PathBuf::from(next);
+                    dom = next_dom;
+                    rules = next_rules;
+                    scroll = 0;
+                }
+                editing_search = false;
+            }
+        }
         let (w, h) = window.get_size();
         if w == 0 || h == 0 { window.update(); continue; }
         let mut renderer = Renderer::new(w, h, scroll, &current_path);
         let mut links = Vec::new();
-        renderer.paint(&font, &dom, TextStyle { size: 16, color: 0xcbd5e1, bold: false }, false, 0, &rules, &mut links, None);
+        let mut inputs = Vec::new();
+        renderer.paint(&font, &dom, TextStyle { size: 16, color: 0xcbd5e1, bold: false }, false, 0, &rules, &mut links, None, &mut inputs, &search_text);
         // Fixed navigation strip, painted in viewport coordinates.
         let bar_y = scroll;
         renderer.rect(0, bar_y, w as i32, 34, 0x172033);
@@ -732,7 +765,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 } else {
-                if let Some(link) = links.iter().rev().find(|link| (my as i32 + scroll) >= link.top && (my as i32 + scroll) <= link.bottom) {
+                if let Some(hit) = inputs.iter().find(|hit| (my as i32 + scroll) >= hit.top && (my as i32 + scroll) <= hit.bottom && hit.name == "q") {
+                    let _ = hit;
+                    editing_search = true;
+                    editing_address = false;
+                } else if let Some(link) = links.iter().rev().find(|link| (my as i32 + scroll) >= link.top && (my as i32 + scroll) <= link.bottom) {
                     if let Some(next) = resolve_link(&current_location, &link.href) {
                         if let Ok((next_dom, next_rules)) = open_document(&next) {
                             history.truncate(history_index + 1);
