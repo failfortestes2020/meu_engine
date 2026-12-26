@@ -190,10 +190,10 @@ fn load_styles(dom: &Node, path: &Path) -> Vec<CssRule> {
 }
 #[derive(Clone, Copy)]
 struct TextStyle { size: i32, color: u32, bold: bool }
-struct Renderer { width: usize, height: usize, pixels: Vec<u32>, y: i32, scroll: i32, bottom: i32, page: PathBuf }
+struct Renderer { width: usize, height: usize, pixels: Vec<u32>, y: i32, scroll: i32, bottom: i32, page: PathBuf, x: i32, right: i32 }
 impl Renderer {
     fn new(width: usize, height: usize, scroll: i32, page: &Path) -> Self {
-        Self { width, height, pixels: vec![0x0b1120; width * height], y: 78, scroll, bottom: 0, page: page.to_path_buf() }
+        Self { width, height, pixels: vec![0x0b1120; width * height], y: 78, scroll, bottom: 0, page: page.to_path_buf(), x: 40, right: width as i32 - 40 }
     }
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
         let x0 = x.max(0) as usize;
@@ -252,7 +252,7 @@ impl Renderer {
     fn text(&mut self, font: &Font, text: &str, x: i32, style: TextStyle) {
         let size = style.size.max(10) as f32;
         let line_height = (size * 1.5).ceil() as i32;
-        let max_x = self.width as i32 - 40;
+        let max_x = self.right;
         let mut cursor = x;
         for word in text.split_whitespace() {
             let word_width: i32 = word.chars().map(|ch| font.metrics(ch, size).advance_width.ceil() as i32).sum();
@@ -271,7 +271,7 @@ impl Renderer {
     }
     fn paint(&mut self, font: &Font, node: &Node, inherited: TextStyle, hidden: bool, depth: usize, rules: &[CssRule], links: &mut Vec<HitLink>, active_link: Option<&str>) {
         match node {
-            Node::Text(t) if !hidden => self.text(font, t, 40 + (depth.min(3) as i32 * 10), inherited),
+            Node::Text(t) if !hidden => self.text(font, t, self.x + (depth.min(3) as i32 * 10), inherited),
             Node::Text(_) => (),
             Node::Element { tag, style, attrs, children } => {
                 if hidden || matches!(tag.as_str(), "head" | "script" | "style" | "title" | "meta") { return; }
@@ -302,14 +302,36 @@ impl Renderer {
                 let block = matches!(tag.as_str(), "p" | "div" | "section" | "article" | "h1" | "h2" | "h3" | "ul" | "li");
                 if block { self.y += css_px(style, "margin-top").unwrap_or(6).clamp(0, 100); }
                 if let Some(bg) = css_value(style, "background-color").and_then(color) {
-                    self.rect(30, self.y, self.width as i32 - 60, 35, bg);
+                    self.rect(self.x, self.y, css_px(style, "width").unwrap_or(self.right - self.x).max(1), css_px(style, "height").unwrap_or(35).max(1), bg);
                 }
                 let next_depth = if matches!(tag.as_str(), "ul" | "li") { depth + 1 } else { depth };
+                let old_x = self.x;
+                let old_right = self.right;
+                let border = css_px(style, "border-width").unwrap_or_else(|| if css_value(style, "border").is_some() { 1 } else { 0 }).clamp(0, 20);
+                let border_color = css_value(style, "border-color").and_then(color).unwrap_or(0x475569);
+                let margin_right = css_px(style, "margin-right").unwrap_or(0).clamp(0, 300);
+                let width = css_px(style, "width").map(|v| v.clamp(1, old_right - old_x)).unwrap_or(old_right - old_x - margin_right);
+                let box_x = old_x + css_px(style, "margin-left").unwrap_or(0).clamp(0, 300);
+                let box_w = width.max(1).min((old_right - box_x).max(1));
+                let box_y = self.y;
+                self.x = box_x;
+                self.right = box_x + box_w;
                 let padding = css_px(style, "padding").unwrap_or(0).clamp(0, 100);
                 let margin_left = css_px(style, "margin-left").unwrap_or(0).clamp(0, 300);
-                if block { self.y += padding; }
+                if block { self.y += padding + border; self.x += padding + border; self.right -= padding + border; }
                 for child in children { self.paint(font, child, s, false, next_depth + usize::from(margin_left > 0), rules, links, href); }
-                if block { self.y += padding; }
+                if block { self.y += padding + border; }
+                let explicit_height = css_px(style, "height").unwrap_or(0).max(0);
+                if explicit_height > 0 { self.y = self.y.max(box_y + explicit_height + 2 * padding + 2 * border); }
+                let box_h = self.y - box_y;
+                if block && border > 0 {
+                    self.rect(box_x, box_y, box_w, border, border_color);
+                    self.rect(box_x, box_y + box_h - border, box_w, border, border_color);
+                    self.rect(box_x, box_y, border, box_h, border_color);
+                    self.rect(box_x + box_w - border, box_y, border, box_h, border_color);
+                }
+                self.x = old_x;
+                self.right = old_right;
                 if let Some(target) = href {
                     links.push(HitLink { top: start_y, bottom: self.y.max(start_y + 20), href: target.to_string() });
                 }
@@ -331,7 +353,7 @@ mod win {
     pub fn dpi_awareness() { unsafe { SetProcessDPIAware(); } }
     pub fn screen() -> (usize, usize) { unsafe { (GetSystemMetrics(0) as usize, GetSystemMetrics(1) as usize) } }
     pub fn maximize() {
-        let title: Vec<u16> = "TODIOX Engine 0.4\0".encode_utf16().collect();
+        let title: Vec<u16> = "TODIOX Engine 0.5\0".encode_utf16().collect();
         unsafe { let hwnd = FindWindowW(std::ptr::null(), title.as_ptr()); if !hwnd.is_null() { ShowWindow(hwnd, 3); } }
     }
 }
@@ -344,7 +366,7 @@ mod win {
 fn make_window(fullscreen: bool) -> Result<Window, minifb::Error> {
     let (sw, sh) = win::screen();
     let opts = WindowOptions { resize: !fullscreen, borderless: fullscreen, ..WindowOptions::default() };
-    let mut window = Window::new("TODIOX Engine 0.2", sw, sh, opts)?;
+    let mut window = Window::new("TODIOX Engine 0.5", sw, sh, opts)?;
     window.set_target_fps(60);
     // Create the minifb backing surface at full display resolution before maximizing.
     // Resizing a smaller native window with Win32 ShowWindow left the backing surface stale.
@@ -386,9 +408,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         renderer.rect(120, bar_y + 6, w as i32 - 132, 22, 0x263448);
         let label = format!("Local: {}", current_path.display());
         let mut tx = 18;
-        tx += renderer.glyph(&font, tx, scroll + 8, '<', 15.0, 0xe2e8f0);
+        renderer.glyph(&font, tx, scroll + 8, '<', 15.0, 0xe2e8f0);
         tx = 76;
-        tx += renderer.glyph(&font, tx, scroll + 8, '>', 15.0, 0xe2e8f0);
+        renderer.glyph(&font, tx, scroll + 8, '>', 15.0, 0xe2e8f0);
         tx = 130;
         for ch in label.chars().take(((w as i32 - 145) / 8).max(0) as usize) {
             tx += renderer.glyph(&font, tx, scroll + 8, ch, 13.0, 0xcbd5e1);
