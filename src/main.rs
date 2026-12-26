@@ -1,13 +1,13 @@
-use std::{env, fs};
+use std::{env, fs, path::{Path, PathBuf}};
 use fontdue::{Font, FontSettings};
 use minifb::{Key, KeyRepeat, Window, WindowOptions};
 
 #[derive(Debug, Clone)]
-enum Node { Text(String), Element { tag: String, style: String, children: Vec<Node> } }
+enum Node { Text(String), Element { tag: String, style: String, attrs: String, children: Vec<Node> } }
 
 fn parse_html(source: &str) -> Node {
     let mut pos = 0;
-    Node::Element { tag: "document".into(), style: String::new(), children: parse_nodes(source, &mut pos, None) }
+    Node::Element { tag: "document".into(), style: String::new(), attrs: String::new(), children: parse_nodes(source, &mut pos, None) }
 }
 fn parse_nodes(src: &str, pos: &mut usize, closing: Option<&str>) -> Vec<Node> {
     let b = src.as_bytes();
@@ -56,7 +56,7 @@ fn parse_nodes(src: &str, pos: &mut usize, closing: Option<&str>) -> Vec<Node> {
             if *pos < b.len() { *pos += 1; }
             let void = matches!(tag.as_str(), "br" | "hr" | "img" | "meta" | "link" | "input" | "wbr");
             let children = if self_close || void { vec![] } else { parse_nodes(src, pos, Some(&tag)) };
-            nodes.push(Node::Element { tag, style, children });
+            nodes.push(Node::Element { tag, style, attrs: attrs.to_string(), children });
         } else {
             let start = *pos;
             while *pos < b.len() && b[*pos] != b'<' { *pos += 1; }
@@ -97,6 +97,95 @@ fn css_value<'a>(style: &'a str, name: &str) -> Option<&'a str> {
 }
 fn css_px(style: &str, name: &str) -> Option<i32> {
     css_value(style, name).and_then(|v| v.trim_end_matches("px").parse::<f32>().ok()).map(|v| v as i32)
+}
+#[derive(Debug, Clone)]
+struct CssRule { selector: String, declarations: String }
+struct HitLink { top: i32, bottom: i32, href: String }
+fn attr_value(attrs: &str, key: &str) -> Option<String> {
+    let bytes = attrs.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') { i += 1; }
+        if start == i { i += 1; continue; }
+        let name = &attrs[start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
+        if i >= bytes.len() || bytes[i] != b'=' { continue; }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
+        if i >= bytes.len() { break; }
+        let quote = if bytes[i] == 34 || bytes[i] == 39 { let q = bytes[i]; i += 1; Some(q) } else { None };
+        let value_start = i;
+        if let Some(q) = quote {
+            while i < bytes.len() && bytes[i] != q { i += 1; }
+        } else {
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() { i += 1; }
+        }
+        let value = &attrs[value_start..i];
+        if quote.is_some() && i < bytes.len() { i += 1; }
+        if name.eq_ignore_ascii_case(key) { return Some(value.to_string()); }
+    }
+    None
+}
+fn parse_css(source: &str) -> Vec<CssRule> {
+    let mut result = Vec::new();
+    let mut cleaned = String::new();
+    let mut rest = source;
+    while let Some(start) = rest.find("/*") {
+        cleaned.push_str(&rest[..start]);
+        if let Some(end) = rest[start + 2..].find("*/") { rest = &rest[start + 2 + end + 2..]; }
+        else { rest = ""; break; }
+    }
+    cleaned.push_str(rest);
+    for chunk in cleaned.split('}') {
+        if let Some((selectors, body)) = chunk.split_once('{') {
+            for selector in selectors.split(',') {
+                let selector = selector.trim();
+                if !selector.is_empty() { result.push(CssRule { selector: selector.to_string(), declarations: body.trim().to_string() }); }
+            }
+        }
+    }
+    result
+}
+fn compute_style(tag: &str, attrs: &str, inline: &str, rules: &[CssRule]) -> String {
+    let id = attr_value(attrs, "id").unwrap_or_default();
+    let classes = attr_value(attrs, "class").unwrap_or_default();
+    let mut matches: Vec<(u8, usize, &str)> = Vec::new();
+    for (i, rule) in rules.iter().enumerate() {
+        let selector = rule.selector.as_str();
+        let specificity = if let Some(name) = selector.strip_prefix('#') {
+            if name == id { 3 } else { 0 }
+        } else if let Some(name) = selector.strip_prefix('.') {
+            if classes.split_whitespace().any(|class| class == name) { 2 } else { 0 }
+        } else if selector.eq_ignore_ascii_case(tag) { 1 } else { 0 };
+        if specificity > 0 { matches.push((specificity, i, &rule.declarations)); }
+    }
+    matches.sort_by_key(|(specificity, index, _)| (*specificity, *index));
+    let mut result = String::new();
+    for (_, _, decl) in matches { result.push_str(decl); result.push(';'); }
+    result.push_str(inline);
+    result
+}
+fn load_styles(dom: &Node, path: &Path) -> Vec<CssRule> {
+    fn walk(node: &Node, path: &Path, out: &mut Vec<CssRule>) {
+        if let Node::Element { tag, attrs, children, .. } = node {
+            if tag == "style" {
+                let text: String = children.iter().filter_map(|n| if let Node::Text(s) = n { Some(s.as_str()) } else { None }).collect();
+                out.extend(parse_css(&text));
+            }
+            if tag == "link" && attr_value(attrs, "rel").as_deref() == Some("stylesheet") {
+                if let Some(href) = attr_value(attrs, "href") {
+                    let file = path.parent().unwrap_or(Path::new(".")).join(href);
+                    if let Ok(css) = fs::read_to_string(file) { out.extend(parse_css(&css)); }
+                }
+            }
+            for child in children { walk(child, path, out); }
+        }
+    }
+    let mut rules = Vec::new();
+    walk(dom, path, &mut rules);
+    rules
 }
 #[derive(Clone, Copy)]
 struct TextStyle { size: i32, color: u32, bold: bool }
@@ -155,14 +244,18 @@ impl Renderer {
         self.y += line_height;
         self.bottom = self.bottom.max(self.y);
     }
-    fn paint(&mut self, font: &Font, node: &Node, inherited: TextStyle, hidden: bool, depth: usize) {
+    fn paint(&mut self, font: &Font, node: &Node, inherited: TextStyle, hidden: bool, depth: usize, rules: &[CssRule], links: &mut Vec<HitLink>, active_link: Option<&str>) {
         match node {
             Node::Text(t) if !hidden => self.text(font, t, 40 + (depth.min(3) as i32 * 10), inherited),
             Node::Text(_) => (),
-            Node::Element { tag, style, children } => {
+            Node::Element { tag, style, attrs, children } => {
                 if hidden || matches!(tag.as_str(), "head" | "script" | "style" | "title" | "meta") { return; }
                 if tag == "br" { self.y += 20; return; }
                 if tag == "hr" { self.rect(40, self.y + 8, self.width as i32 - 80, 1, 0x334155); self.y += 25; return; }
+                let computed = compute_style(tag, attrs, style, rules);
+                let style = computed.as_str();
+                let href = attr_value(attrs, "href").filter(|_| tag == "a").or(active_link);
+                let start_y = self.y;
                 let mut s = inherited;
                 match tag.as_str() {
                     "h1" => { s.size = 32; s.bold = true; s.color = 0xf8fafc; },
@@ -182,7 +275,14 @@ impl Renderer {
                     self.rect(30, self.y, self.width as i32 - 60, 35, bg);
                 }
                 let next_depth = if matches!(tag.as_str(), "ul" | "li") { depth + 1 } else { depth };
-                for child in children { self.paint(font, child, s, false, next_depth); }
+                let padding = css_px(style, "padding").unwrap_or(0).clamp(0, 100);
+                let margin_left = css_px(style, "margin-left").unwrap_or(0).clamp(0, 300);
+                if block { self.y += padding; }
+                for child in children { self.paint(font, child, s, false, next_depth + usize::from(margin_left > 0), rules, links, href); }
+                if block { self.y += padding; }
+                if let Some(target) = href {
+                    links.push(HitLink { top: start_y, bottom: self.y.max(start_y + 20), href: target.to_string() });
+                }
                 if block { self.y += css_px(style, "margin-bottom").unwrap_or(5).clamp(0, 100); }
                 self.bottom = self.bottom.max(self.y);
             }
@@ -228,10 +328,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let font = Font::from_bytes(font_bytes, FontSettings::default())?;
     let input = env::args().nth(1).unwrap_or_else(|| "examples/welcome.html".into());
     let html = fs::read_to_string(&input)?;
-    let dom = parse_html(&html);
+    let mut current_path = PathBuf::from(&input);
+    let mut dom = parse_html(&html);
+    let mut rules = load_styles(&dom, &current_path);
     let mut fullscreen = false;
     let mut window = make_window(fullscreen)?;
     let mut scroll = 0_i32;
+    let mut mouse_held = false;
     while window.is_open() && !window.is_key_down(Key::Escape) {
         if window.is_key_pressed(Key::F11, KeyRepeat::No) {
             fullscreen = !fullscreen;
@@ -241,7 +344,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (w, h) = window.get_size();
         if w == 0 || h == 0 { window.update(); continue; }
         let mut renderer = Renderer::new(w, h, scroll);
-        renderer.paint(&font, &dom, TextStyle { size: 16, color: 0xcbd5e1, bold: false }, false, 0);
+        let mut links = Vec::new();
+        renderer.paint(&font, &dom, TextStyle { size: 16, color: 0xcbd5e1, bold: false }, false, 0, &rules, &mut links, None);
         let max_scroll = (renderer.bottom + 60 - h as i32).max(0);
         let wheel = window.get_scroll_wheel().map(|(_, y)| y).unwrap_or(0.0);
         if wheel != 0.0 { scroll -= (wheel * 65.0) as i32; }
@@ -255,6 +359,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let bar_y = ((h as i32 - bar_h) as f32 * scroll as f32 / max_scroll as f32) as i32;
             renderer.rect(w as i32 - 6, scroll + bar_y, 4, bar_h, 0x475569);
         }
+        if window.get_mouse_down(minifb::MouseButton::Left) && !mouse_held {
+            if let Some((_, my)) = window.get_mouse_pos(minifb::MouseMode::Discard) {
+                if let Some(link) = links.iter().rev().find(|link| (my as i32 + scroll) >= link.top && (my as i32 + scroll) <= link.bottom) {
+                    let next = current_path.parent().unwrap_or(Path::new(".")).join(&link.href);
+                    if next.is_file() {
+                        if let Ok(html) = fs::read_to_string(&next) {
+                            current_path = next;
+                            dom = parse_html(&html);
+                            rules = load_styles(&dom, &current_path);
+                            scroll = 0;
+                        }
+                    }
+                }
+            }
+        }
+        mouse_held = window.get_mouse_down(minifb::MouseButton::Left);
         window.update_with_buffer(&renderer.pixels, w, h)?;
     }
     Ok(())
