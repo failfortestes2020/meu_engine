@@ -111,7 +111,7 @@ fn css_px(style: &str, name: &str) -> Option<i32> {
 #[derive(Debug, Clone)]
 struct CssRule { selector: String, declarations: String }
 struct HitLink { top: i32, bottom: i32, href: String }
-struct HitInput { top: i32, bottom: i32, name: String }
+struct HitInput { left: i32, right: i32, top: i32, bottom: i32, name: String }
 fn attr_value(attrs: &str, key: &str) -> Option<String> {
     let bytes = attrs.as_bytes();
     let mut i = 0;
@@ -334,7 +334,7 @@ impl Renderer {
                     let y = self.y;
                     self.rect(self.x, y, w, h, 0x334155);
                     self.rect(self.x + 1, y + 1, w - 2, h - 2, 0x111827);
-                    inputs.push(HitInput { top: y, bottom: y + h, name: attr_value(attrs, "name").unwrap_or_default() });
+                    inputs.push(HitInput { left: self.x, right: self.x + w, top: y, bottom: y + h, name: attr_value(attrs, "name").unwrap_or_default() });
                     let label = if !search_text.is_empty() && attr_value(attrs, "name").as_deref() == Some("q") {
                         search_text.to_string()
                     } else {
@@ -350,6 +350,15 @@ impl Renderer {
                     }
                     self.y += h + 8;
                     self.bottom = self.bottom.max(self.y);
+                    return;
+                }
+                if tag == "svg" {
+                    // Inline SVG paths are not rasterized yet; reserve its declared dimensions.
+                    let width = attr_value(attrs, "width").and_then(|v| v.parse::<i32>().ok()).unwrap_or(120);
+                    let height = attr_value(attrs, "height").and_then(|v| v.parse::<i32>().ok()).unwrap_or(40);
+                    self.y += height.clamp(1, 500) + 4;
+                    self.bottom = self.bottom.max(self.y);
+                    let _ = width;
                     return;
                 }
                 if tag == "img" {
@@ -387,8 +396,8 @@ impl Renderer {
                 if let Some(v) = css_px(style, "font-size") { s.size = v.clamp(8, 80); }
                 if css_value(style, "font-weight") == Some("bold") { s.bold = true; }
                 if css_value(style, "display") == Some("none") { return; }
-                let block = matches!(tag.as_str(), "p" | "div" | "section" | "article" | "h1" | "h2" | "h3" | "ul" | "li");
-                if block { self.y += css_px(style, "margin-top").unwrap_or(6).clamp(0, 100); }
+                let block = matches!(tag.as_str(), "p" | "div" | "section" | "article" | "main" | "header" | "footer" | "nav" | "form" | "h1" | "h2" | "h3" | "ul" | "li");
+                if block { self.y += css_px(style, "margin-top").unwrap_or(3).clamp(0, 100); }
                 if let Some(bg) = css_value(style, "background-color").and_then(color) {
                     self.rect(self.x, self.y, css_px(style, "width").unwrap_or(self.right - self.x).max(1), css_px(style, "height").unwrap_or(35).max(1), bg);
                 }
@@ -405,6 +414,10 @@ impl Renderer {
                 }
                 let box_w = width.max(1).min((old_right - box_x).max(1));
                 let box_y = self.y;
+                if css_value(style, "text-align") == Some("center") && css_value(style, "display") != Some("flex") {
+                    // Center child text inside the computed content box.
+                    box_x = box_x.max(old_x);
+                }
                 self.x = box_x;
                 self.right = box_x + box_w;
                 let padding = css_px(style, "padding").unwrap_or(0).clamp(0, 100);
@@ -841,7 +854,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 } else {
-                if let Some(hit) = inputs.iter().find(|hit| (my as i32 + scroll) >= hit.top && (my as i32 + scroll) <= hit.bottom && hit.name == "q") {
+                if let Some(hit) = inputs.iter().find(|hit| (mx as i32) >= hit.left && (mx as i32) <= hit.right && (my as i32 + scroll) >= hit.top && (my as i32 + scroll) <= hit.bottom && hit.name == "q") {
                     let _ = hit;
                     editing_search = true;
                     editing_address = false;
