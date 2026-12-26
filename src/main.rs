@@ -193,7 +193,7 @@ struct TextStyle { size: i32, color: u32, bold: bool }
 struct Renderer { width: usize, height: usize, pixels: Vec<u32>, y: i32, scroll: i32, bottom: i32, page: PathBuf }
 impl Renderer {
     fn new(width: usize, height: usize, scroll: i32, page: &Path) -> Self {
-        Self { width, height, pixels: vec![0x0b1120; width * height], y: 35, scroll, bottom: 0, page: page.to_path_buf() }
+        Self { width, height, pixels: vec![0x0b1120; width * height], y: 78, scroll, bottom: 0, page: page.to_path_buf() }
     }
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
         let x0 = x.max(0) as usize;
@@ -384,6 +384,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         renderer.rect(12, bar_y + 6, 48, 22, 0x334155);
         renderer.rect(66, bar_y + 6, 48, 22, 0x334155);
         renderer.rect(120, bar_y + 6, w as i32 - 132, 22, 0x263448);
+        let label = format!("Local: {}", current_path.display());
+        let mut tx = 18;
+        tx += renderer.glyph(&font, tx, scroll + 8, '<', 15.0, 0xe2e8f0);
+        tx = 76;
+        tx += renderer.glyph(&font, tx, scroll + 8, '>', 15.0, 0xe2e8f0);
+        tx = 130;
+        for ch in label.chars().take(((w as i32 - 145) / 8).max(0) as usize) {
+            tx += renderer.glyph(&font, tx, scroll + 8, ch, 13.0, 0xcbd5e1);
+        }
         // The document still uses a simple flow layout; navigation is a fixed overlay.
         let max_scroll = (renderer.bottom + 60 - h as i32).max(0);
         let wheel = window.get_scroll_wheel().map(|(_, y)| y).unwrap_or(0.0);
