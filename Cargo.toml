@@ -1,6 +1,6 @@
 [package]
 name = "todiox-engine"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 description = "Experimental browser rendering engine built from scratch in Rust"
 
@@ -12,3 +12,5 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 
 ureq = { version = "2.12", default-features = true }
 url = "2.5"
+
+html-escape = "0.2"
