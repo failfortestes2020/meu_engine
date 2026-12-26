@@ -92,7 +92,7 @@ fn color(s: &str) -> Option<u32> {
     }
 }
 fn css_value<'a>(style: &'a str, name: &str) -> Option<&'a str> {
-    style.split(';').filter_map(|part| part.split_once(':'))
+    style.split(';').rev().filter_map(|part| part.split_once(':'))
         .find(|(key, _)| key.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
 }
 fn css_px(style: &str, name: &str) -> Option<i32> {
